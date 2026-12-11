@@ -75,5 +75,20 @@ class FemmePick(unittest.TestCase):
         self.assertAlmostEqual(got[1], 1.0)
 
 
+class Goals(unittest.TestCase):
+    def test_kiss_goal_prefers_winning_with_pukey_kiss(self):
+        # Femme needs 6: a plain pick can win, but the Goddess Fragment route wants the win to include Pukey Kiss
+        s = snap((20, 24), (66, 72), [1, 5, 5], [(9, 1, -4)])
+        s['goal'] = 'kiss'
+        self.assertIn(9, advisor.advise(s)['best'].cards)
+
+    def test_overkill_goal_avoids_plain_win(self):
+        # a plain 9 wins (80/72), a blessed 9 (18) is an Overkill (89 >= 72 + 10)
+        s = snap((5, 30), (71, 72), [1, 5, 9], [(4, 1, 2)])
+        s['goal'] = 'overkill'
+        b = advisor.advise(s)['best']
+        self.assertIn(4, b.cards)
+
+
 if __name__ == '__main__':
     unittest.main()

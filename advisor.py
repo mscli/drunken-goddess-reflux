@@ -85,6 +85,8 @@ class Ctx:
         self.ranks = s.get('ranks') or {}
         self.gauge = s.get('rule_gauge', 0)
         self.cont = None
+        self.goal = s.get('goal')            # ending route goal (routes.py), None = just win
+        self.kiss_used = s.get('kiss_used', False)
         self.opened = any(g.get('opened') for g in s.get('glasses', []))   # a revealed glass switches on her smart rules
         self.p_off = sum(b['value'] or 0 for b in s['player'].get('buffs', []) if 'OffsetAlcoholResult' in b['effect'])
         self.f_off = sum(b['value'] or 0 for b in s['fam'].get('buffs', []) if 'OffsetAlcoholResult' in b['effect'])
@@ -210,9 +212,16 @@ def leaf(ctx, pc, pm, fc):
 
 def value(ctx, outs, cards=()):
     ev = 0.0; pw = pl = 0.0
+    g = ctx.goal
     for prob, pc, pm, fc, won, lost in outs:
-        if won: v = 200 + (fc - ctx.fam_needed())   # overkill margin is a small bonus (coins)
-        elif lost: v = -400
+        if won:
+            v = 200 + (fc - ctx.fam_needed())   # overkill margin is a small bonus (coins)
+            if g == 'overkill' and fc - ctx.F['max'] < OVERKILL_MARGIN: v = 90      # a plain win doesn't advance the route
+            if g == 'kiss' and not (ctx.kiss_used or 9 in cards): v = 120            # no Goddess Fragment from this win
+            if g in ('lose', 'lose_overkill'): v = -100
+        elif lost:
+            v = -400
+            if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
         elif ctx.cont: v = ctx.cont(pc, pm, fc, cards)
         else: v = leaf(ctx, pc, pm, fc)
         ev += prob * v; pw += prob * won; pl += prob * lost
@@ -415,6 +424,7 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
                     G2 = [dict(g, abv=g['abv'] * k) if j == i else g for j, g in enumerate(G)]
                     ls += finishers(c2, G2, {a: b for a, b in have.items() if a != 4}, ['Blessing'], [4])
             tot += w * max(l.score for l in ls)
+        tot *= 0.97   # a win now beats the same win next turn
         memo[key] = tot
         return tot
     return cont

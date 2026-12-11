@@ -210,6 +210,46 @@ class State:
         out['LastSuggestedFamRulePartner'] = ref(V(sub, M, 'LastSuggestedFamSkillPartner'))
         out['CoolOffAlcoholOverride'] = V(sub, M, 'CoolOffAlcoholOverride')
         out['Reroll'] = self.reroll()
+        self._index = None
+        out['Search'] = self.search()
+        save = V(prog, P, 'SaveData')
+        so = self._obj_named(save.split(' <')[0]) if isinstance(save, str) else 0
+        self._index = None
+        out['AchievedEndingIDs'] = self.r.value_of(so, 'BCS_SaveGame', 'AchievedEndingIDs') if so else None
+        out['EndingIDsReachedThisRun'] = self.r.value_of(so, 'BCS_SaveGame', 'EndingIDsReachedThisRun') if so else None
+        return out
+
+    def _obj_named(self, name):
+        # one pass over the object array builds a name index, reused for the rest of this progress() call
+        if getattr(self, '_index', None) is None:
+            self._index = {}
+            for i, o in self.u.objects():
+                n = self.name(o)
+                if n and n[:3] in ('BP_', 'BCS', 'GA_', 'WB_'): self._index.setdefault(n, o)
+        return self._index.get(name, 0)
+
+    def search(self):
+        """bar exploration between showdowns: search count and what sits at each spot (souls)"""
+        self._obj_named('')
+        ss = next((o for n, o in self._index.items() if n.startswith('BCS_SearchModeSubsystem_')), None)
+        if not ss: return None
+        souls = next((o for n, o in self._index.items() if n.startswith('BCS_SoulSubsystem_')), None)
+        V = lambda o, c, k, d=0: self.r.value_of(o, c, k, depth=d)
+        spots = []
+        for x in V(ss, 'BCS_SearchModeSubsystem', 'InteractObjects') or []:
+            nm, cn = x.split(' <')[0], x.split('<')[-1].rstrip('>')
+            o = self._obj_named(nm)
+            if not o: continue
+            soul = V(o, cn, 'Soul DataAsset') if cn == 'BP_InteractObjectReward_C' else None
+            ipd = V(o, cn, 'InteractPointData', 1) or {}
+            spots.append(dict(id=V(o, cn, 'InteractPointID'), kind=cn, soul=(soul or '').split(' <')[0] or None,
+                              soul_id=None if ipd.get('SoulID') in (None, 'None') else ipd.get('SoulID'),
+                              cost=ipd.get('RequiredCoin'), done=V(o, cn, 'bIsInteracted'),
+                              uses_search=ipd.get('bIsSpendSearchCost')))
+        cur = (V(ss, 'BCS_SearchModeSubsystem', 'CurrentInteractingObject') or '').split(' <')[0]
+        return dict(assign=V(souls, 'BCS_SoulSubsystem', 'SearchAssignments', 1) if souls else None, interacting=cur,
+                    won=V(ss, 'BCS_SearchModeSubsystem', 'bIsWon'), left=V(ss, 'BCS_SearchModeSubsystem', 'CurrentCanSearchCount'),
+                    max=V(ss, 'BCS_SearchModeSubsystem', 'MaxSearchCount'), spots=spots)
         return out
 
 

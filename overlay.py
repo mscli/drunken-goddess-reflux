@@ -9,11 +9,11 @@ def log(msg):
     except OSError: pass
 from ue import UE
 from state import State
-import advisor, planner, knowledge, verify, json, threading
+import advisor, planner, knowledge, verify, routes, souls, json, threading
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 user32 = ctypes.windll.user32
-VK_F8, VK_CONTROL = 0x77, 0x11
+VK_F8, VK_F9, VK_F10, VK_CONTROL = 0x77, 0x78, 0x79, 0x11
 KEY = '#010101'           # transparent colour
 LABEL_Z = -10.0           # projects onto the glass body
 LIFT = 0.19               # then lift by this fraction of screen height: lands just above the "?"
@@ -136,7 +136,20 @@ def main():
     hwnd = user32.GetParent(root.winfo_id())
     ex = user32.GetWindowLongW(hwnd, -20)
     user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20 | 0x80 | 0x08000000)   # layered, click-through, toolwindow
-    state = {'geo': None, 'on': True, 'flash': 0.0, 'f8': False, 'cool_off': 0, 'adv': None, 'lines': []}
+    state = {'geo': None, 'on': True, 'flash': 0.0, 'f8': False, 'f9': False, 'f10': False, 'cool_off': 0, 'kiss_used': False,
+             'adv': None, 'lines': [], 'panel': True, 'target': None, 'flash_text': ''}
+    settings_path = os.path.join(logdir, 'settings.json')
+    try:
+        state.update({k: v for k, v in json.load(open(settings_path, encoding='utf-8')).items() if k in ('panel', 'target', 'on')})
+    except (OSError, ValueError):
+        pass
+
+    def save_settings():
+        try:
+            with open(settings_path, 'w', encoding='utf-8') as f:
+                json.dump({k: state[k] for k in ('panel', 'target', 'on')}, f)
+        except OSError:
+            pass
     bg = {}
     checker = verify.Verifier()
 
@@ -165,9 +178,23 @@ def main():
         if down and not state['f8']:
             if user32.GetAsyncKeyState(VK_CONTROL) & 0x8000:
                 log('Ctrl+F8 -> quit'); root.destroy(); return
-            state['on'] = not state['on']; state['flash'] = time.time() + 1.5
+            state['on'] = not state['on']; state['flash'], state['flash_text'] = time.time() + 1.5, ''; save_settings()
             log(f"F8 -> {'on' if state['on'] else 'off'}")
         state['f8'] = down
+        # F9 = show/hide the advice panel, F10 = pick the ending to play for (cycles; off = just win)
+        d9 = bool(user32.GetAsyncKeyState(VK_F9) & 0x8000)
+        if d9 and not state['f9']:
+            state['panel'] = not state['panel']; save_settings()
+            state['flash'], state['flash_text'] = time.time() + 1.5, 'advice ' + ('ON' if state['panel'] else 'OFF') + '  (F9)'
+        state['f9'] = d9
+        d10 = bool(user32.GetAsyncKeyState(VK_F10) & 0x8000)
+        if d10 and not state['f10']:
+            ids = [None] + sorted(routes.ENDINGS)
+            state['target'] = ids[(ids.index(state['target']) + 1) % len(ids)] if state['target'] in ids else None
+            save_settings(); state['adv_key'] = None
+            names = dict(routes.picker(bg.get('progress')))
+            state['flash'], state['flash_text'] = time.time() + 2.5, 'route: ' + (names.get(state['target']) or 'just win') + '  (F10)'
+        state['f10'] = d10
         root.after(30, keys)
 
     def record(snap):
@@ -188,7 +215,32 @@ def main():
         prev = state.get('co_prev')
         if prev and prev[0].count(3) > ids.count(3) and snap['player']['cur'] < prev[1] and snap['player']['max'] < prev[2]:
             state['cool_off'] += 1; log(f"Cool Off used ({state['cool_off']})")
+        if prev and prev[0].count(9) > ids.count(9) and snap['glasses']:
+            state['kiss_used'] = True; log('Pukey Kiss used this showdown')
+        if state.get('co_round') != state.get('kiss_round'): state['kiss_round'], state['kiss_used'] = state['co_round'], False
         state['co_prev'] = (ids, snap['player']['cur'], snap['player']['max'])
+
+    def bar_lines(prog, tgt, co):
+        # between showdowns: the soul on offer, the best souls to look for, and the route checklist
+        out = []
+        se = prog.get('Search') or {}
+        offered = [x.get('soul_id') or x.get('soul') for x in se.get('spots') or [] if (x.get('soul_id') or x.get('soul')) and not x.get('done')]
+        offered += list((se.get('assign') or {}).values())
+        k = knowledge.load()
+        by_asset = {d.get('_name'): sid for sid, d in (k.get('souls') or {}).items()}
+        for sid in dict.fromkeys(offered):
+            sid = by_asset.get(str(sid).split(' <')[0], sid)
+            a = souls.offer_advice(sid, prog, tgt, k)
+            if a: out.append(('> ' if a['take'] else '  ') + a['text'])
+        if se:
+            out.append(f"  searches left: {se.get('left')}/{se.get('max')}")
+            wish = souls.shopping_list(prog, tgt, k, 3)
+            if wish: out.append('  best souls to look for: ' + '; '.join(wish))
+        if tgt:
+            out.append(f"Route: {dict(routes.picker(prog)).get(tgt)}")
+            for done, text in routes.steps(tgt, prog, co):
+                out.append(('  [x] ' if done else '> [ ] ') + text)
+        return out
 
     def draw_advice(rect, glasses, size):
         W, H = rect[2], rect[3]
@@ -199,7 +251,8 @@ def main():
         except Exception: log('verify error:' + chr(10) + traceback.format_exc())
         picking = snap['glasses'] and not any(g['selected_by'] for g in snap['glasses'])
         key = json.dumps([snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
-                          (bg.get('progress') or {}).get('LastSuggestedFamRule'),
+                          (bg.get('progress') or {}).get('LastSuggestedFamRule'), state['target'],
+                          json.dumps((bg.get('progress') or {}).get('Search'), default=str),
                           [(g['alc'], g['mult'], g['selected_by']) for g in snap['glasses']]], default=str)
         track_cool_off(snap)
         if key != state.get('adv_key') and not state.get('busy'):
@@ -211,7 +264,9 @@ def main():
                 # the search can take a few hundred ms, so it runs off the UI thread
                 try:
                     prog = bg.get('progress') or {}
-                    snap = dict(snap, ranks=prog.get('SkillItemRanks') or {})
+                    tgt = state['target']
+                    snap = dict(snap, ranks=prog.get('SkillItemRanks') or {}, goal=routes.goal(tgt),
+                                kiss_used=state['kiss_used'])
                     adv = advisor.advise(snap, cool_off_used=co) if picking else None
                     lines = advisor.summary(snap, adv)
                     try:
@@ -222,6 +277,11 @@ def main():
                     except Exception:
                         log('planner error:\n' + traceback.format_exc())
                     if co: lines.append(f"  Cool Off used {co}x this showdown" + (' - never a 3rd!' if co >= 2 else ''))
+                    lines += routes.warnings(prog, tgt, co)
+                    if not snap['glasses']:
+                        lines += bar_lines(prog, tgt, co)
+                    elif tgt:
+                        lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")
                     state['adv'], state['lines'] = adv, lines
                 except Exception:
                     log('advisor error:\n' + traceback.format_exc())
@@ -229,7 +289,8 @@ def main():
                     state['busy'] = False
             threading.Thread(target=work, daemon=True).start()
         adv, lines = state['adv'], state['lines']
-        if not snap['glasses'] and not any('Rule offer' in l for l in lines): return
+        if not state['panel']: return
+        if not snap['glasses'] and len(lines) <= 2: return
         st_ = checker.stats
         if st_['ok'] + st_['bad']:
             lines = lines + [f"  model check: {st_['ok']}/{st_['ok'] + st_['bad']} turns exact" + (' (see logs/verify.jsonl)' if st_['bad'] else '')]
@@ -261,7 +322,7 @@ def main():
                 if geo != state['geo']: root.geometry(geo); state['geo'] = geo
                 tag = max(10, rect[3] // 60)
                 if time.time() < state['flash']:
-                    outlined(20, 20, 'overlay ON  (F8)' if state['on'] else 'overlay OFF  (F8)',
+                    outlined(20, 20, state['flash_text'] or ('overlay ON  (F8)' if state['on'] else 'overlay OFF  (F8)'),
                              '#7CFC00' if state['on'] else '#FF4040', tag, anchor='nw')
                 if not state['on']:
                     root.after(100, tick); return
