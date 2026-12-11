@@ -253,6 +253,12 @@ class State:
         fo = self.p.u64(w + self.o(cls, 'WB_PaperFlipbook_C_0'))
         if not fo: return None
         n = self.p.i32(fo + self.o('WB_PaperFlipbook_C', 'Counter'))
+        # once you press, the flipbook stops on the result while the ability winds down: a frame that has not
+        # moved for 0.3 s means the coin was already pressed, so there is nothing left to time
+        import time
+        last = getattr(self, '_coin_last', None)
+        if not last or last[0] != (w, n): self._coin_last = last = ((w, n), time.time())
+        if time.time() - last[1] > 0.3: return None
         return {'front': 0 <= n <= 5 or n >= 15, 'frame': n}
 
     def reroll(self):
