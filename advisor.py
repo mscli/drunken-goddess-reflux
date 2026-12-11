@@ -65,6 +65,11 @@ def fmt(v):
     return str(int(v)) if v == int(v) else str(v)
 
 
+def is_offset(b):
+    """a per-glass intoxication change (Demon's Liver -N, Bad Buzz +N); the game names it AddAlcohol/OffsetAlcoholResult"""
+    return isinstance(b.get('value'), (int, float)) and b['value'] != 0 and         ('OffsetAlcoholResult' in b['effect'] or b['effect'].endswith('AddAlcohol'))
+
+
 # ---------- rules context ----------
 class Ctx:
     def __init__(self, s, extra_req=0):
@@ -88,8 +93,8 @@ class Ctx:
         self.goal = s.get('goal')            # ending route goal (routes.py), None = just win
         self.kiss_used = s.get('kiss_used', False)
         self.opened = any(g.get('opened') for g in s.get('glasses', []))   # a revealed glass switches on her smart rules
-        self.p_off = sum(b['value'] or 0 for b in s['player'].get('buffs', []) if 'OffsetAlcoholResult' in b['effect'])
-        self.f_off = sum(b['value'] or 0 for b in s['fam'].get('buffs', []) if 'OffsetAlcoholResult' in b['effect'])
+        self.p_off = sum(b['value'] for b in s['player'].get('buffs', []) if is_offset(b))
+        self.f_off = sum(b['value'] for b in s['fam'].get('buffs', []) if is_offset(b))
 
     def p_gain(self, g):
         v = g['abv']
@@ -348,12 +353,25 @@ def advise(s, cool_off_used=0, extra_req=0, depth=2):
             c2 = Ctx.__new__(Ctx); c2.__dict__.update(c.__dict__); c2.opened = True; c = c2
         return c
 
-    for txt, G2, hv2, cid, flip in setups(G, have):
-        sub = finishers(after(ctx, [cid]), G2, hv2, [txt], [cid], est=flip)
-        lines += sub
-        for txt2, G3, hv3, cid2, flip2 in setups(G2, hv2):
+    def rest(used):
+        left = list(hand)
+        for c in used:
+            for i, h in enumerate(left):
+                if h['id'] == c: del left[i]; break
+        return left
+
+    def now_playable(c, used):
+        # cards are checked against your intoxication at the moment you play them (Cool Off lowers it)
+        return playable(c, rest(used), c.P['cur'], c.P['max'], coins - ctx.trick_cost * len(used))
+
+    for txt, G2, _, cid, flip in setups(G, have):
+        c1 = after(ctx, [cid])
+        hv1 = now_playable(c1, [cid])
+        lines += finishers(c1, G2, hv1, [txt], [cid], est=flip)
+        for txt2, G3, _, cid2, flip2 in setups(G2, hv1):
             if cid2 == cid and cid in (1, 3): continue
-            lines += finishers(after(ctx, [cid, cid2]), G3, hv3, [txt, txt2], [cid, cid2], est=flip or flip2)
+            c2 = after(ctx, [cid, cid2])
+            lines += finishers(c2, G3, now_playable(c2, [cid, cid2]), [txt, txt2], [cid, cid2], est=flip or flip2)
     # Heaven or Hell at low rank is a coin flip: merge the Water/Hellspirytus lines into one 50/50 line
     lines = _merge_coin_flips(lines)
     lines.sort(key=lambda l: -l.score)
@@ -452,20 +470,26 @@ def _cooled(ctx, levels):
 
 
 def _merge_coin_flips(lines):
-    out, flips = [], {}
+    """Heaven or Hell below Lv3 is a coin flip: a line that assumes one outcome is merged with its best
+    counterpart for the other outcome into one 50/50 line (never shown as if you chose the result)"""
+    out, groups = [], {}
     for l in lines:
-        if l.est and l.steps and 'coin flip' in l.steps[0]:
-            key = l.steps[0].split(' -> ')[0]
-            rest = tuple(l.steps[1:])
-            flips.setdefault(key, {}).setdefault('Water' if 'Water' in l.steps[0] else 'Hell', []).append(l)
-        else:
-            out.append(l)
-    for key, d in flips.items():
+        idx = [i for i, st in enumerate(l.steps) if 'coin flip' in st]
+        if not idx:
+            out.append(l); continue
+        if len(idx) > 1: continue   # two flips in one turn: skip, too speculative
+        i = idx[0]
+        key = (tuple(l.steps[:i]), l.steps[i].split(' -> ')[0])
+        side = 'Water' if '-> Water' in l.steps[i] else 'Hell'
+        groups.setdefault(key, {}).setdefault(side, []).append(l)
+    for (pre, flip), d in groups.items():
         w, h = d.get('Water', []), d.get('Hell', [])
         if not w or not h: continue
         bw, bh = max(w, key=lambda l: l.score), max(h, key=lambda l: l.score)
+        n = len(pre) + 1
         m = Line.__new__(Line)
-        m.steps = [key + ' (coin flip)', 'if Water: ' + ' / '.join(bw.steps[1:]), 'if Hellspirytus: ' + ' / '.join(bh.steps[1:])]
+        m.steps = list(pre) + [flip + ' (coin flip)', 'if Water: ' + ' / '.join(bw.steps[n:]),
+                               'if Hellspirytus: ' + ' / '.join(bh.steps[n:])]
         m.take, m.cards, m.est = None, bw.cards, True
         for a in ('ev', 'p_win', 'p_bust', 'score', 'f_gain', 'p_gain'):
             setattr(m, a, 0.5 * getattr(bw, a) + 0.5 * getattr(bh, a))
@@ -480,7 +504,7 @@ def summary(s, adv):
     rules = rule_list(s.get('fam_effects', []))
     if rules: lines.append('Rules: ' + ', '.join(rules))
     buffs = [f"{'Liver' if b['value'] < 0 else 'Buzz'} {b['value']:+d}" for b in P.get('buffs', [])
-             if b.get('value') and 'OffsetAlcoholResult' in b['effect']]
+             if is_offset(b)]
     if buffs: lines.append('Your buffs: ' + ', '.join(buffs))
     if adv:
         b = adv['best']

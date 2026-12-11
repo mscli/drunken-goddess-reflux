@@ -93,7 +93,8 @@ def rule_offer_advice(s, prog, k=None):
     coins = s.get('coins', 0)
     worth = coins >= cost and gain > cost * coin_value(coins, cost)
     return dict(name=name, cost=cost, worth=worth, gain=gain,
-                text=f"Rule offer: {name} -> {'CHANGE it' if worth else 'keep it'} (change costs {cost:g}, est.)")
+                text=(f"Femme offers {name}: pay {cost:g} coins to swap it for another rule" if worth
+                      else f"Femme offers {name}: accept it (swapping costs {cost:g}, not worth it)"))
 
 
 # ---------- drink Change ----------

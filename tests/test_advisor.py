@@ -90,5 +90,28 @@ class Goals(unittest.TestCase):
         self.assertIn(4, b.cards)
 
 
+
+class Regressions(unittest.TestCase):
+    def test_card_after_cool_off_must_still_be_playable(self):
+        # at 2 intoxication, Cool Off drops you to 0 and Heaven or Hell (needs 2) can no longer be played after it
+        s = snap((2, 16), (66, 78), [5, 1, 5], [(3, 1, 2), (8, 1, 2)])
+        for l in advisor.advise(s)['alts'] + [advisor.advise(s)['best']]:
+            if 3 in l.cards and 8 in l.cards:
+                self.assertLess(l.cards.index(8), l.cards.index(3), l.steps)
+
+    def test_coin_flip_never_shown_as_a_choice(self):
+        s = snap((2, 16), (66, 78), [5, 1, 5], [(3, 1, 2), (8, 1, 2)])
+        a = advisor.advise(s)
+        for l in [a['best']] + a['alts']:
+            self.assertFalse(any('-> Hellspirytus (coin flip)' in st or '-> Water (coin flip)' in st for st in l.steps), l.steps)
+
+    def test_demons_liver_buff_counts(self):
+        # the game reports Demon's Liver as BP_DrinkResultEffect_AddAlcohol with value -1: a 1 then adds nothing
+        s = snap((0, 16), (55, 78), [1, 1, 5])
+        s['player']['buffs'] = [{'effect': 'BP_DrinkResultEffect_AddAlcohol', 'value': -1, 'source': None}]
+        ctx = advisor.Ctx(s)
+        self.assertEqual(ctx.p_gain({'abv': 1}), 0)
+
+
 if __name__ == '__main__':
     unittest.main()
