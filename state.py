@@ -185,10 +185,13 @@ class State:
                 loc=struct.unpack('<ddd', p.read(rc + O('SceneComponent', 'RelativeLocation'), 24)) if rc else None))
         s['glasses'] = glasses
         # before Lock In the three drinks sit on the shelf (DrinkDeck); Change/Lock In is decided here
+        # the shelf screen: board empty, a fresh 3-drink deck, and this turn's PlayDrinkToBoard ability running
+        # (the game makes a new instance of it every turn; live_all() finds the running one)
         s['placing'] = not glasses and self.ability_active('GA_MainGameState_PlayDrinkToBoard_C')
         s['deck'] = []
-        if s['placing']:
-            for d in self.tarray(M('DrinkDeck')):
+        deck = self.tarray(M('DrinkDeck'))
+        if s['placing'] and len(deck) == 3:
+            for d in deck:
                 D = lambda k: d + O('BCS_DrinkDataAsset', k)
                 s['deck'].append(dict(drink_id=p.i32(D('DrinkID')), alc=p.i32(D('Alcohol')),
                                       ignore_glass_effects=self.flag(D('bIgnorePerGlassAlcoholEffects'))))

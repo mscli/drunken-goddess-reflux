@@ -268,8 +268,10 @@ def main():
             pr = bg.get('progress') or {}
             log(f"rule offer screen {'open' if state['offer_open'] else 'closed'}: suggested={pr.get('LastSuggestedFamRule')} "
                 f"partner={pr.get('LastSuggestedFamRulePartner')} pending={pr.get('NextFamRule')}")
+        if state.get('busy') and time.time() - state.get('busy_since', 0) > 10:
+            log('advice worker took over 10 s - starting a fresh one'); state['busy'] = False
         if key != state.get('adv_key') and not state.get('busy'):
-            state['adv_key'], state['busy'] = key, True
+            state['adv_key'], state['busy'], state['busy_since'] = key, True, time.time()
             state['lines'] = state.get('lines', [])[:1] + ['  thinking...']
             co = state['cool_off']
 
@@ -302,6 +304,9 @@ def main():
                         lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")
                     if state.get('offer_line'): lines.append(state['offer_line'])
                     state['adv'], state['lines'] = adv, lines
+                    head = ' | '.join(l.strip() for l in lines[1:3])
+                    if head != state.get('last_head'):
+                        state['last_head'] = head; log(f'panel: {head}')
                 except Exception:
                     log('advisor error:\n' + traceback.format_exc())
                 finally:
