@@ -33,5 +33,26 @@ class Routes(unittest.TestCase):
         self.assertFalse(routes.warnings({}, 6, cool_off_used=2))
 
 
+
+class Shelf(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_advisor import snap
+        self.snap = snap
+        self.prog = {'Reroll': {'cost': 0, 'count': 0}, 'UnlockedDrinks': ['DA_Drink_0010', 'DA_Drink_0020']}
+
+    def test_lock_in_when_the_set_wins(self):
+        import planner
+        s = self.snap((2, 13), (76, 78), [1, 1, 1])
+        s['deck'] = [dict(drink_id=20, alc=15), dict(drink_id=110, alc=15), dict(drink_id=50, alc=3)]
+        self.assertEqual(planner.shelf_advice(s, self.prog), ['> Lock In (15 / 15 / 3), then take the 3 -> wins'])
+
+    def test_change_when_every_glass_busts(self):
+        import planner
+        s = self.snap((2, 13), (60, 78), [1, 1, 1])
+        s['deck'] = [dict(drink_id=20, alc=15)] * 3
+        self.assertIn('> Change (free)', planner.shelf_advice(s, self.prog))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -8,8 +8,10 @@ def log(msg):
         with open(LOG, 'a', encoding='utf-8') as f: f.write(time.strftime('%H:%M:%S ') + msg + '\n')
     except OSError: pass
 from ue import UE
-from state import State
-import advisor, planner, knowledge, verify, routes, souls, json, threading
+import importlib, sys
+import reflect, state as state_mod, advisor, planner, knowledge, verify, routes, souls, json, threading
+State = state_mod.State
+RELOADABLE = ('reflect', 'state', 'knowledge', 'advisor', 'planner', 'souls', 'routes', 'verify')
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 user32 = ctypes.windll.user32
@@ -164,7 +166,8 @@ def main():
         bst, last_k = None, 0
         while True:
             try:
-                bst = bst or State()
+                if bg.pop('reset', False): bst = None
+                bst = bst or state_mod.State()
                 bg['progress'] = bst.progress()
                 if time.time() - last_k > 60:
                     last_k = time.time(); knowledge.build(bst.u); advisor.K = advisor._load_knowledge()
@@ -236,22 +239,6 @@ def main():
             with open(os.path.join(logdir, 'search.jsonl'), 'a', encoding='utf-8') as f:
                 f.write(json.dumps({'t': round(time.time(), 2), **se}, default=str) + chr(10))
 
-    def shelf_lines(snap, prog):
-        # the glasses get shuffled after Lock In, so only the Change / Lock In decision is useful here
-        board = [dict(d, mult=1.0, loc=(x, 0, 0), selected_by=None, opened=False, placed_by=None)
-                 for d, x in zip(snap['deck'], (-26, 0, 26))]
-        s2 = dict(snap, glasses=board)
-        adv = advisor.advise(s2, depth=1)
-        vals = ' / '.join(str(d['alc']) for d in snap['deck'])
-        ch = planner.change_advice(s2, prog, adv)
-        if not ch:
-            return [f'> Lock In ({vals})']
-        cost = 'free' if not ch['cost'] else f"{ch['cost']} coins"
-        if adv and adv['best'].p_bust > 0.5:
-            return [f'! every glass here ({vals}) busts you', f'> Change ({cost})' if ch['worth'] else '  no affordable Change']
-        return [f"> Change ({cost})" if ch['worth'] else f'> Lock In ({vals})',
-                f"  est. {ch['gain']:+.1f} for a new set" if ch['worth'] else f"  a new set is not better (est. {ch['gain']:+.1f})"]
-
     def bar_lines(prog, tgt, co):
         log_search(prog)
         # between showdowns: the soul on offer, the best souls to look for, and the route checklist
@@ -316,7 +303,7 @@ def main():
                     if co: lines.append(f"  Cool Off used {co}x this showdown" + (' - never a 3rd!' if co >= 2 else ''))
                     lines += routes.warnings(prog, tgt, co)
                     if snap.get('deck') and len(snap['deck']) == 3:   # shelf before Lock In: Change or Lock In
-                        lines = lines[:1] + shelf_lines(snap, prog)
+                        lines = lines[:1] + planner.shelf_advice(snap, prog)
                     elif not snap['glasses']:   # between turns/showdowns: souls on offer and the route
                         lines = routes.warnings(prog, tgt, co) + bar_lines(prog, tgt, co)
                     elif tgt:
@@ -353,7 +340,33 @@ def main():
             cv.create_text(x0, y, text=l, fill=col, anchor='nw', font=('Segoe UI Semibold', -fs), width=wrap)
             y += r * lh
 
+    def mtimes():
+        d = os.path.dirname(os.path.abspath(__file__))
+        out = {}
+        for m in RELOADABLE:
+            try: out[m] = os.path.getmtime(os.path.join(d, m + '.py'))
+            except OSError: pass
+        return out
+    state['mtimes'], state['mt_check'] = mtimes(), 0.0
+
+    def hot_reload():
+        # pick up fixes without restarting the overlay (overlay.py itself still needs a restart)
+        if time.time() - state['mt_check'] < 3: return
+        state['mt_check'] = time.time()
+        now = mtimes()
+        if now == state['mtimes'] or state.get('busy'): return
+        state['mtimes'] = now
+        try:
+            for m in RELOADABLE: importlib.reload(sys.modules[m])
+            new = state_mod.State(); st.__class__ = new.__class__; st.__dict__ = new.__dict__
+            nv = verify.Verifier(); nv.stats = checker.stats; checker.__class__ = nv.__class__
+            bg['reset'] = True; state['adv_key'] = None
+            log('reloaded: ' + ', '.join(RELOADABLE))
+        except Exception:
+            log('reload error:' + chr(10) + traceback.format_exc())
+
     def tick():
+        hot_reload()
         try:
             h, rect = game_rect(rd.u.p.pid)
             cv.delete('all')

@@ -143,3 +143,28 @@ def change_advice(s, prog, adv, k=None, samples=60):
     what = 'free' if not cost else f'{cost} coins'
     return dict(worth=worth, gain=gain, cost=cost,
                 text=f"Change drinks ({what}): {'YES' if worth else 'no'} - est. {gain:+.1f} vs this board")
+
+
+def shelf_advice(snap, prog):
+    """Before Lock In the three drinks sit on the shelf. They get shuffled when placed, so the plan is given by
+    glass value, not position."""
+    board = [dict(d, mult=1.0, loc=(x, 0, 0), selected_by=None, opened=False, placed_by=None)
+             for d, x in zip(snap['deck'], (-26, 0, 26))]
+    s2 = dict(snap, glasses=board)
+    adv = advisor.advise(s2, depth=1)
+    vals = ' / '.join(str(d['alc']) for d in snap['deck'])
+    ch = change_advice(s2, prog, adv) if adv else None
+    plan = ''
+    if adv:
+        b = adv['best']
+        steps = [st.split(' (')[0] if st.startswith('take ') else st for st in b.steps]
+        plan = ', then ' + '; '.join(steps).replace('take LEFT', 'take').replace('take MIDDLE', 'take').replace('take RIGHT', 'take')
+        if b.take is not None:
+            plan = plan.rsplit('take', 1)[0] + f"take the {advisor.fmt(next(g['abv'] for g in adv['glasses'] if g['pos'] == b.take))}"
+        if b.p_win >= 0.999: plan += ' -> wins'
+    cost = 'free' if not ch or not ch['cost'] else f"{ch['cost']} coins"
+    if adv and adv['best'].p_bust > 0.5:
+        return [f'! every option with {vals} busts you', f'> Change ({cost})' if ch and ch['worth'] else '  no affordable Change']
+    if ch and ch['worth']:
+        return [f'> Change ({cost})', f"  a new set is better (est. {ch['gain']:+.1f})"]
+    return [f'> Lock In ({vals}){plan}']
