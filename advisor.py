@@ -402,8 +402,10 @@ def default_goal(s):
     (DA_GameLevel_03.AdvanceCondition), and the game grants it when Femme is defeated BY Pukey Kiss
     (DA_KeyItem_GoddessFragment.GrantOnFamDefeatedBy = Pukey Kiss): any win in a showdown where a Pukey Kiss
     took effect (KeyItemSpitOnWin checks the showdown's used-card list; a retry clears it)."""
-    if s.get('goal'): return s['goal']
     pr = getattr(sys.modules.get('state'), 'LAST_PROGRESS', None) or {}
+    if s.get('goal') == 'kiss' and 'KEY_GODDESS_FRAGMENT' in (pr.get('OwnedKeyItemIDs') or []):
+        return None   # the route's Pukey Kiss win is done once you hold the Goddess Fragment
+    if s.get('goal'): return s['goal']
     k = K or {}
     lvl = pr.get('CurrentGameLevel') or s.get('game_level')
     owned = set(pr.get('OwnedKeyItemIDs') or [])

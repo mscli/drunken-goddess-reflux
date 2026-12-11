@@ -100,6 +100,8 @@ def next_steps(prog):
         out.append("! Don't take the 'close' choice at Femme's stool before you hold the Goddess Fragment - it ends the run")
     elif p['level'] == 3 and p['fragment'] and {'KEY_GOLD', 'KEY_SILVER'} <= p['keys']:
         out.append("> Next: talk to Femme at the stool - with the Goddess Fragment the 'close' choice takes you to Level 4")
+    elif p['level'] == 4:
+        out.append(f"> Next: win showdowns on Level 4 ({p['wins']}/3 - the level ends on its 3rd win)")
     return out
 
 
