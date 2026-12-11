@@ -190,6 +190,9 @@ class State:
         s['placing'] = not glasses and self.ability_active('GA_MainGameState_PlayDrinkToBoard_C')
         s['deck'] = []
         deck = self.tarray(M('DrinkDeck'))
+        # whole deck (drink id, ABV) in order - logged to learn whether upcoming sets can be predicted
+        s['deck_all'] = [(p.i32(d + O('BCS_DrinkDataAsset', 'DrinkID')), p.i32(d + O('BCS_DrinkDataAsset', 'Alcohol')))
+                         for d in deck[:12]]
         if s['placing'] and len(deck) == 3:
             for d in deck:
                 D = lambda k: d + O('BCS_DrinkDataAsset', k)
