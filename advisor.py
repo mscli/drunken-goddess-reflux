@@ -99,12 +99,24 @@ class Ctx:
 
     def p_gain(self, g):
         v = g['abv']
-        if g.get('ignore_glass_effects') or not self.p_off: return v
-        return max(v + self.p_off, min(v, 0))   # est.: a Liver can't turn a drink into negative gain
+        return v if g.get('ignore_glass_effects') else v + self.p_off
+
+    def f_amount(self, g):
+        v = g['abv']
+        return v if g.get('ignore_glass_effects') else v + self.f_off
+
+    def fam_drink(self, fc, amount, by_drink=True):
+        """Femme's intoxication after one drink, through her rule effects"""
+        if self.decree and by_drink:
+            amount = -min(amount, max(fc, 0)) if amount > 0 else min(-amount, 99)
+        new = max(0, fc + amount)
+        if self.last_call and by_drink and self.F['max'] <= new < self.F['max'] + OVERKILL_MARGIN:
+            return max(self.F['max'] - 6, 0)
+        return new
 
     def f_delta(self, g):
-        v = g['abv'] if g.get('ignore_glass_effects') else max(g['abv'] + self.f_off, min(g['abv'], 0))
-        return -v if self.decree else v
+        """her change from one glass on her current intoxication (for display/estimates)"""
+        return self.fam_drink(self.F['cur'], self.f_amount(g)) - self.F['cur']
 
     def fam_needed(self):
         return self.F['max'] + (OVERKILL_MARGIN if self.last_call else 0)
@@ -182,29 +194,35 @@ def fam_pick(ctx, board, mine):
 # ---------- outcomes ----------
 def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
     """mine: glasses you drink; fams: list of (prob, [glasses Femme drinks]).
-    Returns list of (prob, p_cur, p_max, f_cur, won, lost)."""
+    Returns list of (prob, p_cur, p_max, f_cur, won, lost).
+    Per-drink effects follow the game's DrinkResultEffects (read from its code): Demon's Liver / Bad Buzz add their
+    value (AddAlcohol, no clamp), Double-Fist halving truncates (MultiplyAlco), Demon's Decree turns her gain into a
+    loss of at most her current intoxication (InvertAlcohol), Last Call resets a non-Overkill finish to max - 6
+    (OverkillOnly). Femme drinks first. Intoxication never goes below 0."""
     P, F = ctx.P, ctx.F
-    my = sum(ctx.p_gain(g) for g in mine) * my_mult
+    mine_amounts = []
+    for g in mine:
+        v = ctx.p_gain(g)
+        if my_mult != 1.0 and v > 0: v = int(v * my_mult)
+        mine_amounts.append(v)
+    my = sum(mine_amounts)
     out = []
     for prob, fg in fams:
         if prob <= 0: continue
-        fd = sum(ctx.f_delta(g) for g in fg)
         pc, pm, fc = P['cur'], P['max'], F['cur']
-        if kiss: fc += my
-        else: pc += my
+        f0 = fc
+        for g in fg:
+            fc = ctx.fam_drink(fc, ctx.f_amount(g))
+        if kiss: fc = ctx.fam_drink(fc, my, by_drink=False)
+        else: pc = max(0, pc + my)
         # Femme's Blessing (BCS_FamSkillAbility_PlayerMaxDownUnlessStronger, read from its code): this turn's
         # intoxication change of each drinker is summed; unless yours is strictly bigger, your max drops by the
         # rule's magnitude, and you bust right away if you're now at or over it
         if ctx.blessing and fg:
-            mine_d = 0 if kiss else my
-            fam_d = fd + (my if kiss else 0)
-            if not mine_d > fam_d:
+            if not (pc - P['cur']) > (fc - f0):
                 pm -= ctx.blessing_mag
-        fc += fd
         lost = pc >= pm
-        won = not lost and fc >= ctx.fam_needed()
-        if ctx.last_call and not won and fc >= F['max']:
-            fc = F['max'] - 6   # est.: Last Call resets a non-overkill finish
+        won = not lost and fc >= F['max']
         out.append((prob, pc, pm, fc, won, lost))
     return out
 
