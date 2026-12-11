@@ -62,9 +62,8 @@ def coin_value(coins, cost):
 def rule_offer_advice(s, prog, k=None):
     """If Femme is offering a rule (LastSuggestedFamRule), say whether to pay to change it."""
     k = k or knowledge.load()
-    offer = prog.get('LastSuggestedFamRule')
+    offer, partner = s.get('offer') or (prog.get('LastSuggestedFamRule'), prog.get('LastSuggestedFamRulePartner'))
     if not offer: return None
-    partner = prog.get('LastSuggestedFamRulePartner')
     level = prog.get('CurrentGameLevel')
     gl = next((g for g in (k.get('game_levels') or {}).values() if g.get('LevelIndex') == level), None)
     if not gl: return None

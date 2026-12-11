@@ -143,6 +143,10 @@ class State:
         s['fam_rules'] = names
         # Femme's "change the rule?" screen is up while this game-state ability runs
         s['rule_offer_open'] = self.ability_active('GA_MainGameState_SuggestChangeRules_C')
+        if s['rule_offer_open']:   # read the offered rule right now, not from the slower progress() poll
+            ref = lambda x: x.split(' <')[0] if isinstance(x, str) else x
+            s['offer'] = (ref(self.r.value_of(sub, 'BCS_MainGameSubsystem', 'LastSuggestedFamSkill')),
+                          ref(self.r.value_of(sub, 'BCS_MainGameSubsystem', 'LastSuggestedFamSkillPartner')))
         tr = self.r.value_of(sub, 'BCS_MainGameSubsystem', 'TrickUseRestriction') or {}
         s['trick_restriction'] = tr
         s['first_used_trick'] = p.i32(M('FirstUsedTrickSkillItemID'))
