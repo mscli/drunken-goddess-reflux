@@ -189,9 +189,17 @@ def board_odds(s, prog, k, abv_mult=1):
     drinks = {d['DrinkID']: d for d in (k.get('drinks') or {}).values() if 'DrinkID' in d}
     unl = [int(x.split('_')[-1]) for x in (prog.get('UnlockedDrinks') or []) if x.split('_')[-1].isdigit()] or [10, 20]
     allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols') or []
+    if not allowed:   # the live list reads empty during Armageddon / Sudden Death: take the limits from the active rule
+        import sim
+        eff = {a.split('_')[-1].removesuffix('_C') for a, m in s.get('fam_effects', [])}
+        allowed = next((v for k_, v in sim.DECK_LIMITS.items() if k_ in eff), [])
     if allowed:   # rule-limited drinks: Water / Hellspirytus style sets (est. 50/50 per glass among allowed)
+        # strong slots of the set pattern take the strong allowed drink (Hellspirytus 9), weak slots the weak one
+        # (Water -3): logged Armageddon sets were always 2+1 mixes, as the 45/45 patterns give
         opts = [i for i, d in drinks.items() if d['Alcohol'] in allowed] or [10]
-        S = W = {i: 1 / len(opts) for i in opts}
+        so = [i for i in opts if drinks[i]['Alcohol'] >= 4] or opts
+        wo = [i for i in opts if drinks[i]['Alcohol'] < 4] or opts
+        S, W = {i: 1 / len(so) for i in so}, {i: 1 / len(wo) for i in wo}
     else:
         mult = (s.get('drink_draw') or {}).get('SpecialDrinkRateMultiplier') or 1.0
         S, W = slot_odds(k, unl, True, mult), slot_odds(k, unl, False, mult)
