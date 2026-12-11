@@ -43,6 +43,7 @@ class State:
         self.sub = self.prog = self.souls = None
         self.reroll_ga = None
         self._icon_cache = {}
+        self._rule_cache = {}
 
     # ---------- object discovery ----------
     def _isa(self, c, target):
@@ -123,15 +124,23 @@ class State:
             xp=p.i32(G('CurrentTotalXP')), game_level=p.i32(G('CurrentGameLevel')), round=p.i32(G('CurrentRound')),
             hand_limit=p.i32(G('BaseHandLimit')),
         )
-        # Femme's rules: running ability effects that are still active
-        eff = []
-        E = lambda k: O('BCS_SkillEffect_ActivateDirectorAbility_Fam', k)
-        for e in self.tarray(M('RunningSkillEffects')):
-            if self.name(self.u.cls(e)) != 'BCS_SkillEffect_ActivateDirectorAbility_Fam': continue
-            if not self.flag(e + O('BCS_SkillEffect', 'bIsActive')): continue
-            eff.append((ability_name(self.name(p.u64(e + E('FamAbilityClass')))), round(p.f32(e + E('EventMagnitude')), 3)))
+        # Femme's rules: the rule assets in CurrentFamSkills are what the game shows. (RunningSkillEffects keeps old
+        # effects with bIsActive still set after a rule ends, so it can't be trusted.)
+        eff, names = [], []
+        for f in self.tarray(M('CurrentFamSkills')):
+            if f not in self._rule_cache:
+                d = self.r.dump(f, 6)
+                ab = []
+                for sd in (d.get('SkillDataMap') or {}).values():
+                    for rk in (sd.get('RankDataMap') or {}).values():
+                        for e in rk.get('SkillEffects') or []:
+                            if isinstance(e, dict) and e.get('FamAbilityClass'):
+                                ab.append((ability_name(e['FamAbilityClass'].split(' <')[0]), round(e.get('EventMagnitude') or 0, 3)))
+                self._rule_cache[f] = (d.get('ItemName') or d.get('_name'), ab)
+            nm, ab = self._rule_cache[f]
+            names.append(nm); eff += ab
         s['fam_effects'] = eff
-        s['fam_rules'] = [self.icon(f, 'BCS_FamSkillItemDataAsset') or self.name(f) for f in self.tarray(M('CurrentFamSkills'))]
+        s['fam_rules'] = names
         tr = self.r.value_of(sub, 'BCS_MainGameSubsystem', 'TrickUseRestriction') or {}
         s['trick_restriction'] = tr
         s['first_used_trick'] = p.i32(M('FirstUsedTrickSkillItemID'))
