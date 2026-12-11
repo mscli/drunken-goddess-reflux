@@ -23,6 +23,19 @@ class Souls(unittest.TestCase):
         self.assertTrue(souls.offer_advice('SOULS_UNIQUE_ICE03', prog, 4, K)['take'])
 
 
+class Bonus(unittest.TestCase):
+    def test_challenge_bonus_matches_the_game(self):
+        import planner
+        def b(vals, ids, triple=False):
+            s = {'fam_effects': [('MultiplyCostCoin', 3.0)] if triple else []}
+            return planner.challenge_bonus(s, [dict(alc=a, drink_id=i) for a, i in zip(vals, ids)], 3 if triple else 1)
+        # values read off the game's Challenge Bonus panel
+        self.assertEqual(b([5, 5, 1], [110, 110, 50]), 39)
+        self.assertEqual(b([5, 1, 1], [80, 10, 60]), 25)
+        self.assertEqual(b([15, 15, 3], [20, 110, 50], True), 192)
+        self.assertEqual(b([15, 15, 15], [20, 20, 110], True), 300)
+
+
 class Routes(unittest.TestCase):
     def test_picker_hides_unseen_names(self):
         names = dict(routes.picker({'AchievedEndingIDs': [3]}))
@@ -43,9 +56,10 @@ class Shelf(unittest.TestCase):
 
     def test_lock_in_when_the_set_wins(self):
         import planner
-        s = self.snap((2, 13), (76, 78), [1, 1, 1])
+        # the real game situation: Triple active; the game's Challenge Bonus panel showed +192 for this set
+        s = self.snap((2, 13), (76, 78), [1, 1, 1], effects=[('MultiplyGlassAlcohol', 3.0), ('MultiplyCostCoin', 3.0)])
         s['deck'] = [dict(drink_id=20, alc=15), dict(drink_id=110, alc=15), dict(drink_id=50, alc=3)]
-        self.assertEqual(planner.shelf_advice(s, self.prog), ['> Lock In (15 / 15 / 3), then take the 3 -> wins'])
+        self.assertEqual(planner.shelf_advice(s, self.prog), ['> Lock In (15 / 15 / 3), then take the 3 -> wins (+192 coins)'])
 
     def test_change_when_every_glass_busts(self):
         import planner
