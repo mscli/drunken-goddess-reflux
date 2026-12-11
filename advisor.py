@@ -28,7 +28,8 @@ POS = ['LEFT', 'MIDDLE', 'RIGHT']
 AMARETTO_ID = 160   # the drink Femme's algorithm grabs on sight (DrinkID checked in her pick code)
 
 # value of keeping a card for later turns (in "Femme intoxication points"), used only as a tie-break cost
-CARD_KEEP = {1: 0.3, 2: 2.5, 3: 3.0, 4: 4.0, 5: 5.0, 6: 2.0, 7: 1.5, 8: 2.5, 9: 6.0, 10: 0.5}
+# (also the discard order; self-play found Pukey Kiss - it empties your hand - is the first card to let go)
+CARD_KEEP = {1: 0.3, 2: 2.5, 3: 3.0, 4: 4.0, 5: 5.0, 6: 2.0, 7: 1.5, 8: 2.5, 9: 0.0, 10: 0.5}
 
 # Femme pick defaults; overwritten from DA_Fam_SelectGrassAlgorithm when knowledge.json has it
 ALGO = dict(AmarettoPickChance=1.0, CenterGlassLowDegreePickChance=0.5, CenterGlassDegreeThreshold=1,
@@ -242,7 +243,7 @@ def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
 
 
 # weights of the turn policy's position score; tuned by self-play over whole simulated showdowns (tools/tune.py)
-TUNE = dict(lam_k=0.5, lam_lo=0.25, lam_hi=2.0, edge=3.0, last=40.0, keep=0.6)
+TUNE = dict(lam_k=0.5, lam_lo=0.25, lam_hi=1.0, edge=6.0, last=40.0, keep=0.0)   # self-play: 43% -> 53% wins
 
 
 def leaf(ctx, pc, pm, fc):

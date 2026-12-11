@@ -52,7 +52,9 @@ class Discard(unittest.TestCase):
         import planner
         s = {'hand': [dict(id=c, icon='') for c in (5, 1, 8, 1, 3, 2, 1, 5, 9)], 'hand_limit': 5}
         prog = {'BaseHandLimit': 5, 'CachedPassiveTotals': {'HandLimitBonus': 2}}
-        self.assertEqual(planner.discard_advice(s, prog), '> Discard Check, Check (hand 9/7)')
+        # self-play: Pukey Kiss (it empties your hand) goes first, then Checks; kept when the ending needs a Kiss win
+        self.assertEqual(planner.discard_advice(s, prog), '> Discard Pukey Kiss, Check (hand 9/7)')
+        self.assertEqual(planner.discard_advice(dict(s, goal='kiss'), prog), '> Discard Check, Check (hand 9/7)')
 
 
 class Bonus(unittest.TestCase):

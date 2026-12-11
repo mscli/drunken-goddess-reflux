@@ -148,42 +148,69 @@ def challenge_bonus(s, board, abv_mult=1):
     return math.floor(total * cm)
 
 
-def board_odds(s, prog, k, abv_mult=1):
-    """[(probability, board)] for a fresh set of three drinks: deck pattern (game data) x drink pools from your
-    unlocked drinks. Specials share about 10% per kind (est., capped at 40%)."""
-    import itertools
-    drinks = k.get('drinks') or {}
-    unlocked = [d for d in drinks.values() if f"DA_Drink_{d.get('DrinkID', 0):04d}" in (prog.get('UnlockedDrinks') or [])
-                and not d.get('bDrawOnlyByTransform')]
-    allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols') or []
-    if allowed: unlocked = [d for d in unlocked if d['Alcohol'] in allowed] or unlocked
+def slot_odds(k, unlocked_ids, strong, special_mult=1.0):
+    """{drink id: probability} for one shelf glass of a strength class - the game's SetupDrinkDeck / PickDrink
+    (read from its code): plain drinks weigh max(100 - 10 x specials, 60) together, each house special 50,
+    then the transform rules (Hellmouth -> Water 30%, -> Hellspirytus 100%, first success wins)."""
+    mr = next((v for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), {})
+    drinks = {d['DrinkID']: d for d in (k.get('drinks') or {}).values() if 'DrinkID' in d}
+    cls = [i for i in unlocked_ids if i in drinks and not drinks[i].get('bDrawOnlyByTransform')
+           and (drinks[i]['Alcohol'] >= 4) == strong]
+    base = [i for i in cls if not drinks[i].get('bIsSpecial')]
+    spec = sorted({i for i in cls if drinks[i].get('bIsSpecial')})
+    per, lo = mr.get('SpecialDrinkRatePerKind', 10), mr.get('BaseDrinkMinRate', 60)
+    B = min(max(100 - len(spec) * per, lo), 100) if base else 0
+    w = {i: (mr.get('StrongSpecialDrinkWeight', 50) if strong else mr.get('WeakSpecialDrinkWeight', 50)) * special_mult
+         for i in spec}
+    tot = B + sum(w.values())
+    if not tot: return {20 if strong else 10: 1.0}
+    out = {}
+    for i in base: out[i] = out.get(i, 0) + B / tot / len(base)
+    for i, x in w.items(): out[i] = out.get(i, 0) + x / tot
+    res = {}
+    for i, pr in out.items():
+        left = 1.0
+        for t in mr.get('DrinkTransformRules') or []:
+            src = int(str(t.get('SourceDrink', '')).split('_')[-1].split(' ')[0] or 0)
+            tgt = int(str(t.get('TargetDrink', '')).split('_')[-1].split(' ')[0] or 0)
+            if src == i and (tgt in unlocked_ids or not t.get('bRequireTargetUnlocked')):
+                q = t.get('Rate', 0) / 100
+                res[tgt] = res.get(tgt, 0) + pr * left * q; left *= 1 - q
+        res[i] = res.get(i, 0) + pr * left
+    return res
 
-    def pool(strong):
-        ds = [d for d in unlocked if (d['Alcohol'] > 1) == strong] or [{'DrinkID': 20 if strong else 10, 'Alcohol': 5 if strong else 1}]
-        base = [d for d in ds if not d.get('bIsSpecial')]
-        spec = [d for d in ds if d.get('bIsSpecial')]
-        ps = min(0.4, 0.1 * len(spec)) if base else 1.0
-        out = [(ps / len(spec), d) for d in spec] if spec else []
-        out += [((1 - ps if spec else 1.0) / len(base), d) for d in base] if base else []
-        return out
-    pats = []
-    for v in (k.get('main_rule') or {}).values():
-        if v.get('DrinkDeckPatterns'): pats = v['DrinkDeckPatterns']
-    pats = pats or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
-                    {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
+
+def board_odds(s, prog, k, abv_mult=1):
+    """[(probability, board)] for a fresh set of three drinks, exact from the game's SetupDrinkDeck: deck pattern
+    (45/45/5/5 strong-weak mixes) x the slot odds of your unlocked drinks. A rule that limits the drinks
+    (Sudden Death, Armageddon) is approximated by keeping only allowed ABVs."""
+    import itertools
+    drinks = {d['DrinkID']: d for d in (k.get('drinks') or {}).values() if 'DrinkID' in d}
+    unl = [int(x.split('_')[-1]) for x in (prog.get('UnlockedDrinks') or []) if x.split('_')[-1].isdigit()] or [10, 20]
+    allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols') or []
+    if allowed:   # rule-limited drinks: Water / Hellspirytus style sets (est. 50/50 per glass among allowed)
+        opts = [i for i, d in drinks.items() if d['Alcohol'] in allowed] or [10]
+        S = W = {i: 1 / len(opts) for i in opts}
+    else:
+        mult = (s.get('drink_draw') or {}).get('SpecialDrinkRateMultiplier') or 1.0
+        S, W = slot_odds(k, unl, True, mult), slot_odds(k, unl, False, mult)
+    pats = next((v['DrinkDeckPatterns'] for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), None)         or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
+            {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
     tw = sum(p['Weight'] for p in pats)
     acc = {}
     for p in pats:
-        slots = [pool(True)] * p['StrongDrinkCount'] + [pool(False)] * p['WeakDrinkCount']
+        slots = [list(S.items())] * p['StrongDrinkCount'] + [list(W.items())] * p['WeakDrinkCount']
         for combo in itertools.product(*slots):
             pr = p['Weight'] / tw
-            for q, d in combo: pr *= q
-            key = tuple(sorted((d['DrinkID'], d['Alcohol']) for q, d in combo))
+            for i, q in combo: pr *= q
+            key = tuple(sorted(i for i, q in combo))
             acc[key] = acc.get(key, 0) + pr
     out = []
     for key, pr in acc.items():
-        out.append((pr, [dict(alc=a * abv_mult, mult=1.0, drink_id=i, loc=(x, 0, 0), selected_by=None, opened=False,
-                              placed_by=None, ignore_glass_effects=(a < 0)) for (i, a), x in zip(key, (-26, 0, 26))]))
+        out.append((pr, [dict(alc=drinks.get(i, {}).get('Alcohol', 1) * abv_mult, mult=1.0, drink_id=i, loc=(x, 0, 0),
+                              selected_by=None, opened=False, placed_by=None,
+                              ignore_glass_effects=bool(drinks.get(i, {}).get('bIgnorePerGlassAlcoholEffects')))
+                         for i, x in zip(key, (-26, 0, 26))]))
     return out
 
 
@@ -239,6 +266,8 @@ def discard_advice(snap, prog):
     hand = snap.get('hand') or []
     extra = len(hand) - limit
     if not limit or extra <= 0: return None
-    order = sorted(hand, key=lambda h: advisor.CARD_KEEP.get(advisor.card_id(h), 0.5))
+    keep = dict(advisor.CARD_KEEP)
+    if snap.get('goal') == 'kiss': keep[9] = 99   # the chosen ending needs a Pukey Kiss win
+    order = sorted(hand, key=lambda h: keep.get(advisor.card_id(h), 0.5))
     names = [advisor.card_name(advisor.card_id(h)) for h in order[:extra]]
     return f"> Discard {', '.join(names)} (hand {len(hand)}/{limit})"

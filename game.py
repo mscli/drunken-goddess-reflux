@@ -44,6 +44,7 @@ class Game:
         self.base_tr = dict(s.get('trick_restriction') or {}); self.base_dd = dict(s.get('drink_draw') or {})
         self.rule_left = 1 if self.s['fam_effects'] else 0   # an active rule ends after this turn
         self.gauge = s.get('rule_gauge', 0) or 0
+        self.overflow = 0
         self.perm_lost = 0
         self.cool_off_used = s.get('cool_off_used', 0)
         self.coins0 = s.get('coins', 0)
@@ -88,8 +89,9 @@ class Game:
         if won and lost: return 'draw'
         if won: return 'win'
         if lost: return 'draw' if fc >= s['fam']['max'] else 'loss'
-        # Cool Off's max loss is permanent; other max changes (Femme's Blessing) are counted the same way
-        if pm < s['player']['max']: self.perm_lost += s['player']['max'] - pm
+        # Cool Off's max loss is permanent for the run; Femme's Blessing lowers max only for this showdown
+        ctx0 = advisor.Ctx(s)
+        if 3 in line.cards and pm < s['player']['max'] and not ctx0.blessing: self.perm_lost += s['player']['max'] - pm
         if 3 in line.cards: self.cool_off_used += line.cards.count(3)
         s['player'] = dict(s['player'], cur=pc, max=pm, glasses_drunk=(s['player'].get('glasses_drunk') or 0) + 1)
         s['fam'] = dict(s['fam'], cur=fc)
@@ -103,10 +105,11 @@ class Game:
             rank = int((s.get('ranks') or {}).get('9', 0) or 0)
             hand = [card(1) for _ in range(rank)]
         # after the glasses are drunk: each house special you drank gives its card, plus one random base card per glass
+        before = list(hand)   # draw weights count the hand as it was before this draw phase
         for c in line.gain:
             if c: hand.append(card(c))
             else:
-                b = self.draw_base(hand)
+                b = self.draw_base(before)
                 if b: hand.append(card(b))
         hand = [h for h in hand if h]
         limit = s.get('hand_limit_total') or 0
@@ -121,9 +124,18 @@ class Game:
         if self.rule_left:
             s['fam_effects'] = []; self.rule_left = 0
             s['trick_restriction'], s['drink_draw'] = dict(self.base_tr), dict(self.base_dd)
-        self.gauge += 1
+        # the gauge fills by one per glass Femme drank (x3 under Triple); overflow carries into the next turn
+        # (OnBartenderDrinkedForFamRuleGauge / ResetFamRuleGauge, read from the game's code)
+        n_fam = 1
+        if 5 in line.cards:
+            rank = int((s.get('ranks') or {}).get('5', 0) or 0)
+            n_fam = 2 if self.rng.random() < (0.5, 0.7, 0.9, 1.0)[min(rank, 3)] else 1
+        mult = 3 if advisor.Ctx(s).abv_mult >= 3 else 1
+        total = self.gauge + self.overflow + n_fam * mult
+        self.gauge, self.overflow = min(total, GAUGE_MAX), max(total - GAUGE_MAX, 0)
         if self.gauge >= GAUGE_MAX:
-            self.gauge = 0
+            if self.overflow: self.gauge = min(self.overflow, GAUGE_MAX); self.overflow -= self.gauge
+            else: self.gauge = 0
             ab = self.random_rule()
             if ab:
                 import sim
@@ -137,7 +149,9 @@ class Game:
         for cid in (1, 2, 3):
             d = cards.get(str(cid)) or {}
             base = d.get('RandomDrawRate') or {1: 70, 2: 20, 3: 10}[cid]
-            ws.append(base * (d.get('HandCountDrawDecay') or 1.0) ** sum(1 for h in hand if h and h['id'] == cid))
+            decay = d.get('HandCountDrawDecay') or 1.0   # Check: 1.0 = no decay (GetAdditionalSkillRandom)
+            n = sum(1 for h in hand if h and h['id'] == cid)
+            ws.append(base if decay >= 1 else base * max(0.01, decay) ** n)
         return self.rng.choices((1, 2, 3), weights=ws)[0]
 
     def random_rule(self):
