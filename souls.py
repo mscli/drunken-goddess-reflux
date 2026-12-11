@@ -62,10 +62,12 @@ def value(d, prog, target=None):
             pts += 2.5 * CARD_POWER.get(cid, 0.5)
             lv = 'MAX' if to >= 3 else to + 1
             why.append(f'{CARD_NAME.get(cid, "card")} Lv{lv}' if cid in CARD_NAME else f'cards Lv{lv}')
-    if pe.get('AlcoholMaxBonus'): pts += 1.2 * pe['AlcoholMaxBonus']; why.append(f"+{pe['AlcoholMaxBonus']} max")
+    # max is the run's key resource: whole simulated showdowns gain ~3% win chance per max point (search.py),
+    # and a passive bonus counts in every showdown left in the run
+    if pe.get('AlcoholMaxBonus'): pts += 5.0 * pe['AlcoholMaxBonus']; why.append(f"+{pe['AlcoholMaxBonus']} max")
     if pe.get('FreeChangeCountBonus'): pts += 3 * pe['FreeChangeCountBonus']; why.append('+1 free Change')
     if pe.get('HandLimitBonus'): pts += 4 * pe['HandLimitBonus']; why.append('+1 hand size')
-    if ne.get('AlcoholMaxBonus'): pts += 0.5 * ne['AlcoholMaxBonus']; why.append(f"+{ne['AlcoholMaxBonus']} max next fight")
+    if ne.get('AlcoholMaxBonus'): pts += 2.0 * ne['AlcoholMaxBonus']; why.append(f"+{ne['AlcoholMaxBonus']} max next fight")
     if ne.get('RequiredAlcoholOffset'): pts += 2; why.append(f"cards -{-ne['RequiredAlcoholOffset']} req next fight")
     if ne.get('FreeChangeCountBonus'): pts += 1.5 * ne['FreeChangeCountBonus']; why.append('+1 free Change next fight')
     if ne.get('DrawSkillItemCount'): pts += 2 * ne['DrawSkillItemCount']; why.append('+1 card next fight')
