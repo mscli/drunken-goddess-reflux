@@ -18,7 +18,7 @@ def playout_value(g, res):
     return v - MAX_POINT * g.perm_lost
 
 
-def best_move(s, prog, cool_off_used=0, n=40, k=6, budget=3.0, seed=7):
+def best_move(s, prog, cool_off_used=0, n=40, k=6, budget=2.5, seed=7):
     """returns (advise() result with 'best' replaced by the playout winner, [(line, win%, value)])"""
     s = dict(s, goal=advisor.default_goal(s))
     a = advisor._advise(dict(s), cool_off_used=cool_off_used, depth=2)
@@ -29,6 +29,12 @@ def best_move(s, prog, cool_off_used=0, n=40, k=6, budget=3.0, seed=7):
         if key in seen: continue
         seen.add(key); pool.append(l)
         if len(pool) >= k: break
+    # near your max, always let the playouts judge the best Cool Off line too: its permanent max price can hide a
+    # line that is the only one that survives (a 0%-win line was once chosen over a 41-55% Cool Off)
+    P = s['player']
+    if P['max'] - P['cur'] <= 5 * advisor.Ctx(s).abv_mult + 1:
+        cool = max((l for l in a.get('all', []) if 3 in l.cards), key=lambda l: l.score, default=None)
+        if cool is not None and tuple(cool.steps) not in seen: pool.append(cool)
     boards = boards_for(s, prog)
     hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
     hl += ((prog or {}).get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0
@@ -42,7 +48,7 @@ def best_move(s, prog, cool_off_used=0, n=40, k=6, budget=3.0, seed=7):
             r = g.apply(l) or g.play()
             st = stats[id(l)]
             st[0] += playout_value(g, r); st[1] += r == 'win'; st[2] += 1
-        if time.time() - t0 > budget and i >= 8: break
+        if time.time() - t0 > budget and i >= 3: break   # big hands make playouts slow: the time limit wins
     res = sorted(((l, stats[id(l)][1] / stats[id(l)][2], stats[id(l)][0] / stats[id(l)][2]) for l in pool), key=lambda x: -x[2])
     # playouts only overrule the solver's own ranking when the gap is bigger than their noise
     # (~1/sqrt(n) of the win rates); otherwise the solver's best line stands
@@ -69,7 +75,7 @@ def _runs(s, prog, n, seed, setup=None, budget=2.0):
         if setup: setup(g, rng)
         r = g.play()
         tot += playout_value(g, r); w += r == 'win'; k += 1
-        if time.time() - t0 > budget and k >= 12: break
+        if time.time() - t0 > budget and k >= 8: break
     return tot / k, w / k
 
 
@@ -79,12 +85,12 @@ def coin_worth(coins):
     return 0.00005 if coins >= 900 else 0.0002 if coins >= 600 else 0.0005 if coins >= 300 else 0.001
 
 
-def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11):
+def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11, budget=1.5):
     """(gain of a Change over Lock In in win units, win% lock in, win% change). The shelf set is played as it is,
     or replaced by a random new set (same seeds for both)."""
     here = dict(s, glasses=[dict(g, loc=g.get('loc') or (x, 0, 0)) for g, x in zip(s['glasses'], (-26, 0, 26))])
-    v_lock, w_lock = _runs(here, prog, n, seed)
-    v_new, w_new = _runs(dict(s, glasses=[]), prog, n, seed)
+    v_lock, w_lock = _runs(here, prog, n, seed, budget=budget)
+    v_new, w_new = _runs(dict(s, glasses=[]), prog, n, seed, budget=budget)
     cw = coin_worth(s.get('coins', 0))
     gain = (v_new - v_lock) - cost * cw + (bonus_new - bonus_here) * cw
     return gain, w_lock, w_new

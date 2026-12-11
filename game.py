@@ -92,6 +92,10 @@ class Game:
         s = self.s
         if len([g for g in s['glasses'] if not g.get('selected_by')]) < 3:
             s['glasses'] = self.new_board()
+            # the first Change of a turn is free (GetRerollCost): like a player, use it on a set with fewer than
+            # two strong glasses (the log check showed this is what closes the gap to real showdowns)
+            strong = 4 * advisor.Ctx(s).abv_mult
+            if sum(1 for x in s['glasses'] if x['alc'] >= strong) < 2: s['glasses'] = self.new_board()
         base = [b for b in s['player'].get('buffs', []) if b.get('source') != 'doping']
         s['player'] = dict(s['player'], buffs=base + [{'effect': 'OffsetAlcoholResult', 'value': -v, 'source': 'doping'}
                                                        for v, n in self.livers if n > 0])

@@ -237,7 +237,7 @@ def change_advice(s, prog, adv, k=None):
     avg_bonus = sum(pr * challenge_bonus(s, b, mult) for pr, b in board_odds(s, prog, k, mult))
     gain, w_lock, w_new = search.change_value(s, prog, cost, bonus, avg_bonus)
     # only when the gain beats the playouts' noise (~1.5 standard errors of a win-rate difference)
-    noise = 1.5 * ((w_lock * (1 - w_lock) + w_new * (1 - w_new)) / 60) ** 0.5
+    noise = 1.5 * ((w_lock * (1 - w_lock) + w_new * (1 - w_new)) / 30) ** 0.5   # >= ~30 runs each in the time budget
     worth = gain > max(0.03, noise)
     what = 'free' if not cost else f'{cost} coins'
     return dict(worth=worth, gain=gain, cost=cost, bonus=bonus, w_lock=w_lock, w_new=w_new,
@@ -250,9 +250,11 @@ def shelf_advice(snap, prog):
     board = [dict(d, mult=1.0, loc=(x, 0, 0), selected_by=None, opened=False, placed_by=None)
              for d, x in zip(snap['deck'], (-26, 0, 26))]
     s2 = dict(snap, glasses=board)
-    adv = advisor.advise(s2, depth=1)
     vals = ' / '.join(str(d['alc']) for d in snap['deck'])
-    ch = change_advice(s2, prog, adv) if adv else None
+    quick = advisor.advise(s2, depth=1)
+    ch = change_advice(s2, prog, quick) if quick else None
+    # the plan uses the same search as the board advice (so they agree) - only needed when you will Lock In
+    adv = advisor.advise(s2) if quick and not (ch and ch['worth']) else quick
     plan = ''
     if adv:
         b = adv['best']
