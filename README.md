@@ -6,6 +6,12 @@ An overlay for **Drunken Goddess Reflux** (PUKEY GODDESS SHOT TRICK, Steam). Dur
 
 It only **reads** the game's memory and never writes to it or changes any game files. It's a single-player game, so this only affects your own run.
 
+![Glass values above the drinks](docs/glass-values.jpg)
+
+| Turn advice | Soul advice |
+| --- | --- |
+| ![The advice panel during a turn](docs/turn-advice.jpg) | ![Take or skip the soul on offer](docs/soul-advice.jpg) |
+
 ## Requirements
 
 - Windows 10/11
