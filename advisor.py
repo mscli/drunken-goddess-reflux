@@ -30,6 +30,9 @@ CARD_KEEP = {1: 0.3, 2: 2.5, 3: 3.0, 4: 4.0, 5: 5.0, 6: 2.0, 7: 1.5, 8: 2.5, 9: 
 ALGO = dict(AmarettoPickChance=1.0, CenterGlassLowDegreePickChance=0.5, CenterGlassDegreeThreshold=1,
             PlayerIntoxicationThreshold=3, FamLimitMargin=5, FamLimitPercentThreshold=0.2)
 OVERKILL_MARGIN = 10
+# Cool Off's max loss is permanent for the whole run (AddAlcoholMax -> PlayerProgress.PersistentAlcoholMaxBonus,
+# read from the game's code): every max point lost shrinks every later showdown, so it is charged at this rate
+PERM_MAX_COST = 25
 
 
 def _load_knowledge():
@@ -287,7 +290,7 @@ class Line:
                 for c in cards:
                     if c in rest: rest.remove(c)
                 keep += sum(CARD_KEEP.get(c, 0.5) for c in rest)
-        self.score = self.ev - 0.6 * keep - 0.02 * ctx.trick_cost * len(cards)
+        self.score = self.ev - 0.6 * keep - 0.02 * ctx.trick_cost * len(cards) - PERM_MAX_COST * getattr(ctx, 'perm_lost', 0)
         self.f_gain = sum(o[0] * (o[3] - ctx.F['cur']) for o in outs)
         self.p_gain = sum(o[0] * (o[1] - ctx.P['cur']) for o in outs)
 
@@ -544,6 +547,7 @@ def _cooled(ctx, levels):
         d_cur, d_max = (-10, -1) if lvl >= 4 else (-8, -4 + lvl)
     c = Ctx.__new__(Ctx); c.__dict__.update(ctx.__dict__)
     c.P = dict(ctx.P, cur=max(0, ctx.P['cur'] + d_cur), max=ctx.P['max'] + d_max)
+    c.perm_lost = getattr(ctx, 'perm_lost', 0) - d_max   # permanent: counted against the line (PERM_MAX_COST)
     return c
 
 
