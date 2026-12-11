@@ -70,7 +70,8 @@ class Ctx:
     def __init__(self, s, extra_req=0):
         self.s = s
         self.P, self.F = dict(s['player']), dict(s['fam'])
-        eff = {c: m for c, m in s.get('fam_effects', [])}
+        eff = {c.replace('class ', '').replace('BCS_FamSkillAbility_', '').replace('GA_FamSkillEffect_', '').removesuffix('_C'): m
+               for c, m in s.get('fam_effects', [])}
         self.decree = 'FamDrinkReducesAlcohol' in eff
         self.last_call = 'OverkillOnlyFinish' in eff or any('OverkillOnly' in b['effect'] for b in s['fam'].get('buffs', []))
         self.blessing = 'PlayerMaxDownUnlessStronger' in eff
@@ -81,6 +82,9 @@ class Ctx:
         self.req_vs_fam = tr.get('bRequirePlayerAlcoholAtLeastBartender', False)
         self.lock_first = tr.get('bLockToFirstUsedSkillItemID', False)
         self.trick_cost = (tr.get('TrickUseCoinCost') or 0) * (s.get('coin_use_mult') or 1)
+        self.ranks = s.get('ranks') or {}
+        self.gauge = s.get('rule_gauge', 0)
+        self.cont = None
         self.opened = any(g.get('opened') for g in s.get('glasses', []))   # a revealed glass switches on her smart rules
         self.p_off = sum(b['value'] or 0 for b in s['player'].get('buffs', []) if 'OffsetAlcoholResult' in b['effect'])
         self.f_off = sum(b['value'] or 0 for b in s['fam'].get('buffs', []) if 'OffsetAlcoholResult' in b['effect'])
@@ -100,6 +104,17 @@ class Ctx:
     def near_limit(self, fcur):
         room = self.F['max'] - fcur
         return room <= ALGO['FamLimitMargin'] or room <= ALGO['FamLimitPercentThreshold'] * self.F['max']
+
+    def level(self, h, cur, mx):
+        """card level that plays right now: highest owned rank whose requirement you meet (0 = unusable)"""
+        reqs = h['rank_req'] or [h['req']]
+        cid = h['id']
+        cap = (self.ranks.get(str(cid), self.ranks.get(cid)) + 1) if self.ranks and (str(cid) in self.ranks or cid in self.ranks)             else max(h.get('level', 1), 1)
+        lvl = 0
+        for r, q in enumerate(reqs[:cap]):
+            need = mx + q if h['req_relative'] else q * self.req_mult + self.req_add
+            if cur >= need: lvl = r + 1
+        return lvl
 
     def usable(self, h, cur, mx, coins):
         if h['sealed'] or h['facedown']: return False
@@ -193,11 +208,12 @@ def leaf(ctx, pc, pm, fc):
     return -f_room - danger
 
 
-def value(ctx, outs):
+def value(ctx, outs, cards=()):
     ev = 0.0; pw = pl = 0.0
     for prob, pc, pm, fc, won, lost in outs:
         if won: v = 200 + (fc - ctx.fam_needed())   # overkill margin is a small bonus (coins)
         elif lost: v = -400
+        elif ctx.cont: v = ctx.cont(pc, pm, fc, cards)
         else: v = leaf(ctx, pc, pm, fc)
         ev += prob * v; pw += prob * won; pl += prob * lost
     return ev, pw, pl
@@ -207,8 +223,15 @@ def value(ctx, outs):
 class Line:
     def __init__(self, steps, outs, take, cards, ctx, est=False):
         self.steps, self.take, self.cards, self.est = steps, take, cards, est
-        self.ev, self.p_win, self.p_bust = value(ctx, outs)
-        keep = sum(CARD_KEEP.get(c, 0.5) for c in cards)
+        self.ev, self.p_win, self.p_bust = value(ctx, outs, tuple(cards))
+        if ctx.cont: keep = 0   # with lookahead, what a card is worth next turn is part of the search
+        else:
+            keep = sum(CARD_KEEP.get(c, 0.5) for c in cards)
+            if 9 in cards:   # Pukey Kiss empties your hand
+                rest = list(getattr(ctx, 'hand_ids', []))
+                for c in cards:
+                    if c in rest: rest.remove(c)
+                keep += sum(CARD_KEEP.get(c, 0.5) for c in rest)
         self.score = self.ev - 0.6 * keep - 0.02 * ctx.trick_cost * len(cards)
         self.f_gain = sum(o[0] * (o[3] - ctx.F['cur']) for o in outs)
         self.p_gain = sum(o[0] * (o[1] - ctx.P['cur']) for o in outs)
@@ -260,7 +283,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
     return lines
 
 
-def advise(s, cool_off_used=0, extra_req=0):
+def advise(s, cool_off_used=0, extra_req=0, depth=2):
     ctx = Ctx(s, extra_req)
     gl = [g for g in s['glasses'] if g.get('loc') and not g.get('selected_by')]
     if len(gl) < 2: return None
@@ -268,12 +291,15 @@ def advise(s, cool_off_used=0, extra_req=0):
     G = [dict(g, pos=(0 if g['loc'][0] < -5 else 2 if g['loc'][0] > 5 else 1),
               abv=g['alc'] * (g['mult'] or 1)) for g in gl]
     coins = s.get('coins', 0)
-    have = {}
+    hand = []
     for h in s['hand']:
         cid = card_id(h)
         if ctx.lock_first and s.get('first_used_trick', -1) not in (-1, 0, cid): continue
-        if ctx.usable(h, ctx.P['cur'], ctx.P['max'], coins):
-            have.setdefault(cid, []).append(h.get('level', 1))
+        hand.append(dict(h, id=cid))
+    ctx.hand_ids = [h['id'] for h in hand]
+    have = playable(ctx, hand, ctx.P['cur'], ctx.P['max'], coins)
+    if depth > 1:
+        ctx.cont = _continuation(s, ctx, hand, coins, cool_off_used)
     lines = []
     lines += finishers(ctx, G, have, [], [])
 
@@ -325,6 +351,73 @@ def advise(s, cool_off_used=0, extra_req=0):
     if ctx.trick_cost and best.cards: notes.append(f"costs {fmt(ctx.trick_cost * len(best.cards))} coins (Trick Tax)")
     if ctx.last_call: notes.append(f"Last Call: she must reach {ctx.fam_needed()}")
     return dict(best=best, alts=lines[1:4], notes=notes, ctx=ctx, glasses=G, n_lines=len(lines))
+
+
+def playable(ctx, hand, cur, mx, coins):
+    have = {}
+    for h in hand:
+        if h['sealed'] or h['facedown']: continue
+        if ctx.trick_cost and coins < ctx.trick_cost * (len(sum(have.values(), [])) + 1): continue
+        if ctx.req_vs_fam and cur < ctx.F['cur']: continue
+        lvl = ctx.level(h, cur, mx)
+        if lvl: have.setdefault(h['id'], []).append(lvl)
+    return have
+
+
+def next_boards(s, ctx):
+    """distribution of next turn's boards: [(weight, [abv, abv, abv])] from the deck patterns and unlocked drinks"""
+    k = K or {}
+    pats = next((v['DrinkDeckPatterns'] for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), None)         or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
+            {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
+    allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols') or []
+    weak, strong = 1, 5
+    if allowed:   # rules that restrict the drinks (e.g. only strong ones, or only Water/Hellspirytus)
+        lo, hi = min(allowed), max(allowed)
+        weak, strong = (lo, hi) if lo <= 1 else (lo, hi)
+    m = ctx.abv_mult
+    out = []
+    tw = sum(p['Weight'] for p in pats)
+    for p in pats:
+        vals = [strong * m] * p['StrongDrinkCount'] + [weak * m] * p['WeakDrinkCount']
+        if len(vals) == 3: out.append((p['Weight'] / tw, vals))
+    return out
+
+
+def _continuation(s, ctx0, hand, coins, cool_off_used):
+    """value of the state after this turn = expected best play on next turn's board (then the static leaf)"""
+    boards = next_boards(s, ctx0)
+    memo = {}
+    gauge_max = 3
+    for v in ((K or {}).get('main_rule') or {}).values():
+        gauge_max = v.get('FamRuleGaugeMax', gauge_max)
+
+    def cont(pc, pm, fc, used):
+        key = (pc, pm, fc, used)
+        if key in memo: return memo[key]
+        left = list(hand)
+        if 9 in used: left = []
+        for c in used:
+            for i, h in enumerate(left):
+                if h['id'] == c: del left[i]; break
+        c2 = Ctx.__new__(Ctx); c2.__dict__.update(ctx0.__dict__)
+        c2.P = dict(ctx0.P, cur=pc, max=pm); c2.F = dict(ctx0.F, cur=fc)
+        c2.cont, c2.opened, c2.hand_ids = None, False, [h['id'] for h in left]
+        have = playable(c2, left, pc, pm, coins - ctx0.trick_cost * len(used))
+        tot = 0.0
+        for w, vals in boards:
+            G = [dict(alc=v, abv=v, pos=i, drink_id=0, placed_by=None) for i, v in enumerate(vals)]
+            ls = finishers(c2, G, have, [], [])
+            if 3 in have and cool_off_used + used.count(3) < 2:
+                ls += finishers(_cooled(c2, have[3]), G, {k: v for k, v in have.items() if k != 3}, ['Cool Off'], [3])
+            if 4 in have:
+                k = 1 + max(have[4])
+                for i in range(3):
+                    G2 = [dict(g, abv=g['abv'] * k) if j == i else g for j, g in enumerate(G)]
+                    ls += finishers(c2, G2, {a: b for a, b in have.items() if a != 4}, ['Blessing'], [4])
+            tot += w * max(l.score for l in ls)
+        memo[key] = tot
+        return tot
+    return cont
 
 
 def _cooled(ctx, levels):

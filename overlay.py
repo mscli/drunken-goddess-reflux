@@ -9,7 +9,7 @@ def log(msg):
     except OSError: pass
 from ue import UE
 from state import State
-import advisor, planner, knowledge, json, threading
+import advisor, planner, knowledge, verify, json, threading
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 user32 = ctypes.windll.user32
@@ -138,6 +138,7 @@ def main():
     user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20 | 0x80 | 0x08000000)   # layered, click-through, toolwindow
     state = {'geo': None, 'on': True, 'flash': 0.0, 'f8': False, 'cool_off': 0, 'adv': None, 'lines': []}
     bg = {}
+    checker = verify.Verifier()
 
     def background():
         # slow reads in their own thread: progress (souls, ranks, rule offers, Change cost) and knowledge.json
@@ -194,28 +195,44 @@ def main():
         snap = st.snapshot()
         if not snap: return
         record(snap)
+        try: checker.feed(snap)
+        except Exception: log('verify error:' + chr(10) + traceback.format_exc())
         picking = snap['glasses'] and not any(g['selected_by'] for g in snap['glasses'])
         key = json.dumps([snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
                           (bg.get('progress') or {}).get('LastSuggestedFamRule'),
                           [(g['alc'], g['mult'], g['selected_by']) for g in snap['glasses']]], default=str)
         track_cool_off(snap)
-        if key != state.get('adv_key'):
-            state['adv_key'] = key
-            adv = advisor.advise(snap, cool_off_used=state['cool_off']) if picking else None
-            lines = advisor.summary(snap, adv)
-            prog = bg.get('progress') or {}
-            try:
-                ro = planner.rule_offer_advice(snap, prog) if prog else None
-                ch = planner.change_advice(snap, prog, adv) if adv and prog else None
-                if ch: lines.append(('> ' if ch['worth'] else '  ') + ch['text'])
-                if ro: lines.append(('> ' if ro['worth'] else '  ') + ro['text'])
-            except Exception:
-                log('planner error:\n' + traceback.format_exc())
-            if state['cool_off']: lines.append(f"  Cool Off used {state['cool_off']}x this showdown" +
-                                               (' - never a 3rd!' if state['cool_off'] >= 2 else ''))
-            state['adv'], state['lines'] = adv, lines
+        if key != state.get('adv_key') and not state.get('busy'):
+            state['adv_key'], state['busy'] = key, True
+            state['lines'] = state.get('lines', [])[:1] + ['  thinking...']
+            co = state['cool_off']
+
+            def work(snap=snap, picking=picking, co=co):
+                # the search can take a few hundred ms, so it runs off the UI thread
+                try:
+                    prog = bg.get('progress') or {}
+                    snap = dict(snap, ranks=prog.get('SkillItemRanks') or {})
+                    adv = advisor.advise(snap, cool_off_used=co) if picking else None
+                    lines = advisor.summary(snap, adv)
+                    try:
+                        ro = planner.rule_offer_advice(snap, prog) if prog else None
+                        ch = planner.change_advice(snap, prog, adv) if adv and prog else None
+                        if ch: lines.append(('> ' if ch['worth'] else '  ') + ch['text'])
+                        if ro: lines.append(('> ' if ro['worth'] else '  ') + ro['text'])
+                    except Exception:
+                        log('planner error:\n' + traceback.format_exc())
+                    if co: lines.append(f"  Cool Off used {co}x this showdown" + (' - never a 3rd!' if co >= 2 else ''))
+                    state['adv'], state['lines'] = adv, lines
+                except Exception:
+                    log('advisor error:\n' + traceback.format_exc())
+                finally:
+                    state['busy'] = False
+            threading.Thread(target=work, daemon=True).start()
         adv, lines = state['adv'], state['lines']
         if not snap['glasses'] and not any('Rule offer' in l for l in lines): return
+        st_ = checker.stats
+        if st_['ok'] + st_['bad']:
+            lines = lines + [f"  model check: {st_['ok']}/{st_['ok'] + st_['bad']} turns exact" + (' (see logs/verify.jsonl)' if st_['bad'] else '')]
         if adv and adv['best'].take is not None:
             order = sorted(glasses, key=lambda g: g['loc'][0])
             pos = adv['best'].take

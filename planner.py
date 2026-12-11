@@ -133,10 +133,11 @@ def change_advice(s, prog, adv, k=None, samples=60):
     tot = 0.0
     for _ in range(samples):
         s2 = dict(s, glasses=random_board(prog, k, rng, mult))
-        a2 = advisor.advise(s2)
+        a2 = advisor.advise(s2, depth=1)
         tot += a2['best'].score if a2 else 0
     exp = tot / samples
-    gain = exp - adv['best'].score
+    here = advisor.advise(s, depth=1)
+    gain = exp - (here['best'].score if here else 0)
     price = cost * coin_value(coins, cost)
     worth = gain > price + 1.0
     what = 'free' if not cost else f'{cost} coins'

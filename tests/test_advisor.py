@@ -24,9 +24,15 @@ class Advisor(unittest.TestCase):
         b = self.best(snap((5, 24), (68, 72), [5, 1, 1], [(2, 1, 2)]))
         self.assertIn('Double-Fist', b.steps[-1]); self.assertEqual(b.p_win, 1.0)
 
-    def test_blessing_on_her_glass(self):
-        b = self.best(snap((12, 24), (63, 72), [1, 1, 5], [(4, 1, 10)]))
+    def test_blessing_now_on_single_turn(self):
+        b = advisor.advise(snap((12, 24), (63, 72), [1, 1, 5], [(4, 1, 10)]), depth=1)['best']
         self.assertIn("Demon's Blessing on RIGHT", b.steps[0])
+
+    def test_lookahead_keeps_blessing_when_next_turn_is_better(self):
+        # bless now: 50% win. Keep it: she drinks 1 or 5 now, and next turn a blessed 5 or a plain 5
+        # finishes her about 60% of the time, so holding the card is right
+        b = self.best(snap((12, 24), (63, 72), [1, 1, 5], [(4, 1, 10)]))
+        self.assertEqual(b.cards, [])
 
     def test_cool_off_when_in_danger(self):
         self.assertEqual(self.best(snap((21, 24), (40, 72), [5, 5, 5], [(3, 1, 2)])).steps[0], 'Cool Off')
