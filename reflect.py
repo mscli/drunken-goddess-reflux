@@ -177,6 +177,17 @@ class Reflect:
             return d
         return f'{self.oname(o)} <{cn}>'
 
+    def alive(self, o, name=None):
+        """o is still a live object (its slot in the object array points back at it) and, if given, still has that
+        name. Blueprint classes are unloaded and loaded again at a new address between showdowns, so a cached
+        class pointer must be checked before use."""
+        if not o: return False
+        idx = self.u.p.i32(o + 0xC)
+        if idx < 0 or idx >= self.u.p.i32(self.u.objarr + 8): return False
+        chunk = self.u.p.u64(self.u.p.u64(self.u.objarr) + 8 * (idx >> 16))
+        if not chunk or self.u.p.u64(chunk + (idx & 0xFFFF) * 0x18 + 8) != o: return False
+        return name is None or self.u.fname(o + 0x18) == name
+
     def value_of(self, o, clsname, prop, depth=0):
         """one reflected property of a live object, by class and property name"""
         import time
@@ -184,7 +195,7 @@ class Reflect:
         if isinstance(hit, tuple) and time.time() - hit[2] > 1:
             # Blueprint classes are unloaded and reloaded at a new address between showdowns; their property
             # records go with them, so the cached class is re-checked once a second
-            if self.u.alive(hit[0], clsname): self.prop_cache[clsname] = hit = (hit[0], hit[1], time.time())
+            if self.alive(hit[0], clsname): self.prop_cache[clsname] = hit = (hit[0], hit[1], time.time())
             else: hit = None
         if hit is None or (isinstance(hit, float) and time.time() - hit > 2):
             c = self.u.find(clsname, 'Class') or self.u.find(clsname, 'BlueprintGeneratedClass')                 or self.u.find(clsname, 'WidgetBlueprintGeneratedClass')

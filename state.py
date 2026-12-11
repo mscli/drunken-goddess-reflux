@@ -212,7 +212,7 @@ class State:
         if classes.get(cls_name) and time.time() - miss.get(('ok', cls_name), 0) > 1:
             # Blueprint classes are unloaded and loaded again at a new address between showdowns: check once a second
             miss[('ok', cls_name)] = time.time()
-            if not self.u.alive(classes[cls_name], cls_name): classes[cls_name] = 0; objs[cls_name] = []
+            if not self.r.alive(classes[cls_name], cls_name): classes[cls_name] = 0; objs[cls_name] = []
         if not classes.get(cls_name) and time.time() - miss.get(cls_name, 0) > 2:
             # Blueprint classes load only when the game first needs them (e.g. the first showdown after launch),
             # so a miss is retried every 2 s instead of being remembered
@@ -222,7 +222,7 @@ class State:
         c = classes.get(cls_name)
         if not c: return []
         mine = objs.get(cls_name, [])
-        valid = all(self.u.alive(o) and self.u.cls(o) == c for o in mine)
+        valid = all(self.r.alive(o) and self.u.cls(o) == c for o in mine)
         if valid and mine and any(self.r.value_of(o, cls_name, 'bIsActive') for o in mine): return mine   # still running
         if valid and time.time() - getattr(self, '_live_scan', 0) < 2: return mine
         want = {v: k for k, v in classes.items() if v}
