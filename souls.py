@@ -67,6 +67,7 @@ def value(d, prog, target=None):
     if pe.get('HandLimitBonus'): pts += 4 * pe['HandLimitBonus']; why.append('+1 hand size')
     if ne.get('AlcoholMaxBonus'): pts += 0.5 * ne['AlcoholMaxBonus']; why.append(f"+{ne['AlcoholMaxBonus']} max next fight")
     if ne.get('RequiredAlcoholOffset'): pts += 2; why.append(f"cards -{-ne['RequiredAlcoholOffset']} req next fight")
+    if ne.get('FreeChangeCountBonus'): pts += 1.5 * ne['FreeChangeCountBonus']; why.append('+1 free Change next fight')
     if ne.get('DrawSkillItemCount'): pts += 2 * ne['DrawSkillItemCount']; why.append('+1 card next fight')
     if (ne.get('CoinGainedMultiplier') or 1) > 1: pts += 3; why.append(f"x{ne['CoinGainedMultiplier']:g} coins next fight")
     if ne.get('SpecialDrinkRateBoosts'): pts += 1; why.append('its drink shows up more')
