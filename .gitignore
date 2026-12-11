@@ -5,3 +5,4 @@ rules.md
 logs/
 SPEC.md
 knowledge.json
+*.out
