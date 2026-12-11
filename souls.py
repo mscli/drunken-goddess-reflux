@@ -110,7 +110,8 @@ def bar_advice(prog, target=None, k=None):
         out.append(('> ' if a['take'] else '  ') + tag + a['text'])
     if out and se.get('left') is not None:
         out.append(f"  searches left: {se['left']}")
-    return out
+    import routes
+    return routes.next_steps(prog) + out
 
 
 def cost(d, prog, k=None):

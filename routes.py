@@ -91,6 +91,18 @@ def picker(prog):
             for eid in sorted(ENDINGS)]
 
 
+def next_steps(prog):
+    """what advances the current level, from the game's AdvanceCondition and key-item data (no route needed)"""
+    p = _p(prog or {})
+    out = []
+    if p['level'] == 3 and not p['fragment']:
+        out.append('> Next: win a showdown in which you play Pukey Kiss (any turn) -> Goddess Fragment')
+        out.append("! Don't take the 'close' choice at Femme's stool before you hold the Goddess Fragment - it ends the run")
+    elif p['level'] == 3 and p['fragment'] and {'KEY_GOLD', 'KEY_SILVER'} <= p['keys']:
+        out.append("> Next: talk to Femme at the stool - with the Goddess Fragment the 'close' choice takes you to Level 4")
+    return out
+
+
 def warnings(prog, target=None, cool_off_used=0):
     """traps that would end the run in an ending you did not pick"""
     p = _p(prog or {})
