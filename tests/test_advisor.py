@@ -117,6 +117,16 @@ class Regressions(unittest.TestCase):
         b = advisor.advise(s)['best']
         self.assertIn(advisor.coin_want(b), ('Water', 'Hellspirytus'))
 
+    def test_femmes_blessing_compares_intoxication_gains(self):
+        # from the rule's code: your max drops by 10 unless your gain this turn is strictly bigger than hers
+        s = snap((5, 24), (30, 72), [1, 5, 5], effects=[('PlayerMaxDownUnlessStronger', 0)])
+        ctx = advisor.Ctx(s)
+        g = lambda v: dict(abv=v, alc=v)
+        (_, pc, pm, fc, won, lost), = advisor.resolve(ctx, [g(5)], [(1.0, [g(5)])])
+        self.assertEqual(pm, 14)   # tie -> max down
+        (_, pc, pm, fc, won, lost), = advisor.resolve(ctx, [g(5)], [(1.0, [g(1)])])
+        self.assertEqual(pm, 24)   # you drank more -> safe
+
     def test_demons_liver_buff_counts(self):
         # the game reports Demon's Liver as BP_DrinkResultEffect_AddAlcohol with value -1: a 1 then adds nothing
         s = snap((0, 16), (55, 78), [1, 1, 5])

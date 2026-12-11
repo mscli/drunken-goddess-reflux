@@ -4,7 +4,7 @@ are taken (normal pick, Double-Fist, Bell of Confusion, Pukey Kiss, Breakthrough
 expectimax over Femme's pick and the next turn's random board.
 
 Exact (read from the game): glass values, card ranks and their numbers, active rules, buffs, requirement
-offsets, trick tax. Estimated (marked "est."): Heaven or Hell's coin flip, Femme's Blessing details.
+offsets, trick tax. Estimated (marked "est."): Heaven or Hell's coin flip below Lv3 (you can time it; see the coin hint).
 Femme's pick is exact: reimplemented from BCS_BartenderSelectGlassAlgorithmDataAsset::SelectGlass."""
 import itertools, re
 import knowledge
@@ -80,6 +80,7 @@ class Ctx:
         self.decree = 'FamDrinkReducesAlcohol' in eff
         self.last_call = 'OverkillOnlyFinish' in eff or any('OverkillOnly' in b['effect'] for b in s['fam'].get('buffs', []))
         self.blessing = 'PlayerMaxDownUnlessStronger' in eff
+        self.blessing_mag = eff.get('PlayerMaxDownUnlessStronger') or 10   # in-game text: max -10
         self.abv_mult = eff.get('MultiplyGlassAlcohol', 1) or 1
         tr = s.get('trick_restriction') or {}
         self.req_mult = tr.get('RequiredAlcoholMultiplier') or 1.0
@@ -191,8 +192,14 @@ def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
         pc, pm, fc = P['cur'], P['max'], F['cur']
         if kiss: fc += my
         else: pc += my
-        if ctx.blessing and fg and sum(g['abv'] for g in mine) <= max(g['abv'] for g in fg):
-            pm -= 10   # est.: "max -10 unless you out-drink her"
+        # Femme's Blessing (BCS_FamSkillAbility_PlayerMaxDownUnlessStronger, read from its code): this turn's
+        # intoxication change of each drinker is summed; unless yours is strictly bigger, your max drops by the
+        # rule's magnitude, and you bust right away if you're now at or over it
+        if ctx.blessing and fg:
+            mine_d = 0 if kiss else my
+            fam_d = fd + (my if kiss else 0)
+            if not mine_d > fam_d:
+                pm -= ctx.blessing_mag
         fc += fd
         lost = pc >= pm
         won = not lost and fc >= ctx.fam_needed()
