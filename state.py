@@ -17,7 +17,8 @@ class Offsets:
     def cls(self, name):
         if name not in self._cache:
             c = self.u.find(name, 'Class') or self.u.find(name)
-            self._cache[name] = (c, {n: o for n, o, s, f, cl in self.u.props(c)} if c else {})
+            if not c: return (0, {})   # not loaded yet (Blueprint classes load late): look again next time
+            self._cache[name] = (c, {n: o for n, o, s, f, cl in self.u.props(c)})
         return self._cache[name]
 
     def __call__(self, clsname, prop):
@@ -207,10 +208,14 @@ class State:
         import time
         classes = self.__dict__.setdefault('_live_cls', {})
         objs = self.__dict__.setdefault('_live_objs', {})
-        if cls_name not in classes:
+        miss = self.__dict__.setdefault('_live_miss', {})
+        if not classes.get(cls_name) and time.time() - miss.get(cls_name, 0) > 2:
+            # Blueprint classes load only when the game first needs them (e.g. the first showdown after launch),
+            # so a miss is retried every 2 s instead of being remembered
             classes[cls_name] = self.u.find(cls_name, 'BlueprintGeneratedClass') or                 self.u.find(cls_name, 'WidgetBlueprintGeneratedClass') or 0
-            self._live_scan = 0
-        c = classes[cls_name]
+            miss[cls_name] = time.time()
+            if classes[cls_name]: self._live_scan = 0
+        c = classes.get(cls_name)
         if not c: return []
         mine = objs.get(cls_name, [])
         valid = all(self.u.cls(o) == c for o in mine)

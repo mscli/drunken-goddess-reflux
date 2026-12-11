@@ -179,9 +179,13 @@ class Reflect:
 
     def value_of(self, o, clsname, prop, depth=0):
         """one reflected property of a live object, by class and property name"""
-        if clsname not in self.prop_cache:
+        import time
+        hit = self.prop_cache.get(clsname)
+        if hit is None or (isinstance(hit, float) and time.time() - hit > 2):
             c = self.u.find(clsname, 'Class') or self.u.find(clsname, 'BlueprintGeneratedClass')                 or self.u.find(clsname, 'WidgetBlueprintGeneratedClass')
-            self.prop_cache[clsname] = {n: (off, f) for n, off, size, f, owner in self.u.props(c)} if c else {}
+            # a Blueprint class loads only when the game first needs it: remember a miss for 2 s, never for good
+            self.prop_cache[clsname] = {n: (off, f) for n, off, size, f, owner in self.u.props(c)} if c else time.time()
+        if not isinstance(self.prop_cache[clsname], dict): return None
         off, f = self.prop_cache[clsname].get(prop, (None, None))
         return None if f is None else self.value(f, o + off, depth)
 
