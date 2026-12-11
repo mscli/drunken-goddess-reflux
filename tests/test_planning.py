@@ -56,6 +56,7 @@ class Bonus(unittest.TestCase):
         self.assertEqual(b([5, 1, 1], [80, 10, 60]), 25)
         self.assertEqual(b([15, 15, 3], [20, 110, 50], True), 192)
         self.assertEqual(b([15, 15, 15], [20, 20, 110], True), 300)
+        self.assertEqual(b([9, 5, 1], [40, 20, 10]), 15)   # all different: no type bonus (from the game's code)
 
 
 class Routes(unittest.TestCase):

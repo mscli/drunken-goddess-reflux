@@ -138,16 +138,17 @@ def random_board(prog, k, rng, abv_mult=1):
 
 
 def challenge_bonus(s, board, abv_mult=1):
-    """Coins the shelf set pays (the game's Challenge Bonus panel): floor((sum of ABV + 5 per house special)
-    x type bonus) x coin multiplier. Type bonus is x2 for three strong drinks, x1.5 for mixed sets (seen in game);
-    three weak is est. x2. Matches every bonus seen so far (39, 25, 192, 300)."""
+    """Coins the shelf set pays (Challenge Bonus), from the game's CalcDrinkDeckBonus: (sum of ABV + 5 per house
+    special) x 1.5 if two glasses share an ABV / x2 if all three do (truncated), then the coin multiplier."""
     import math
-    strong = sum(1 for g in board if g['alc'] / (abv_mult or 1) > 1)
+    from collections import Counter
     special = sum(1 for g in board if g.get('drink_id', 0) not in (0, 10, 20, 30, 40))
-    typ = 2.0 if strong in (0, 3) else 1.5
+    same = max(Counter(g['alc'] for g in board).values()) if board else 1
+    total = sum(g['alc'] for g in board) + 5 * special
+    total = int(total * 1.5) if same == 2 else total * 2 if same == 3 else total
     eff = dict((c, m) for c, m in s.get('fam_effects', []))
     cm = eff.get('MultiplyCostCoin') or s.get('coin_gain_mult') or 1
-    return math.floor((sum(g['alc'] for g in board) + 5 * special) * typ) * cm
+    return math.floor(total * cm)
 
 
 def board_odds(s, prog, k, abv_mult=1):
