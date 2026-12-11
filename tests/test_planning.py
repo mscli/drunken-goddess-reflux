@@ -37,6 +37,14 @@ class RuleOffers(unittest.TestCase):
         self.assertFalse(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
 
 
+class Discard(unittest.TestCase):
+    def test_discards_checks_first(self):
+        import planner
+        s = {'hand': [dict(id=c, icon='') for c in (5, 1, 8, 1, 3, 2, 1, 5, 9)], 'hand_limit': 5}
+        prog = {'BaseHandLimit': 5, 'CachedPassiveTotals': {'HandLimitBonus': 2}}
+        self.assertEqual(planner.discard_advice(s, prog), '> Discard Check, Check (hand 9/7)')
+
+
 class Bonus(unittest.TestCase):
     def test_challenge_bonus_matches_the_game(self):
         import planner

@@ -236,3 +236,15 @@ def shelf_advice(snap, prog):
         return [f'> Change ({cost})', f"  a new set is better (est. {ch['gain']:+.1f})"]
     bonus = f" (+{ch['bonus']:g} coins)" if ch and ch.get('bonus') else ''
     return [f'> Lock In ({vals}){plan}{bonus}']
+
+
+def discard_advice(snap, prog):
+    """Over the hand limit the game makes you discard (20 coins each). Keep the cards worth most to you:
+    with the overlay a Check is nearly worthless, Pukey Kiss / Bell / Blessing are worth the most."""
+    limit = (prog.get('BaseHandLimit') or snap.get('hand_limit') or 0) +         ((prog.get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0)
+    hand = snap.get('hand') or []
+    extra = len(hand) - limit
+    if not limit or extra <= 0: return None
+    order = sorted(hand, key=lambda h: advisor.CARD_KEEP.get(advisor.card_id(h), 0.5))
+    names = [advisor.card_name(advisor.card_id(h)) for h in order[:extra]]
+    return f"> Discard {', '.join(names)} (hand {len(hand)}/{limit})"

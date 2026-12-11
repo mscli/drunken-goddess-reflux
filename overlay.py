@@ -301,6 +301,11 @@ def main():
                     elif tgt:
                         lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")
                     if state.get('offer_line'): lines.append(state['offer_line'])
+                    try:
+                        da = planner.discard_advice(snap, prog)
+                        if da: lines.append(da)
+                    except Exception:
+                        log('discard advice error:' + chr(10) + traceback.format_exc())
                     state['adv'], state['lines'] = adv, lines
                     if adv and advisor.coin_want(adv['best']): state['coin_want'] = advisor.coin_want(adv['best'])
                     head = ' | '.join(l.strip() for l in lines[1:3])
