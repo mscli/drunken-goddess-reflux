@@ -92,10 +92,14 @@ class Game:
         s = self.s
         if len([g for g in s['glasses'] if not g.get('selected_by')]) < 3:
             s['glasses'] = self.new_board()
-            # the first Change of a turn is free (GetRerollCost): like a player, use it on a set with fewer than
-            # two strong glasses (the log check showed this is what closes the gap to real showdowns)
+            # the first Change of a turn is free (GetRerollCost) and souls add free ones: like a player, use them on
+            # a set with fewer than two strong glasses (the log check showed this closes most of the gap to reality)
             strong = 4 * advisor.Ctx(s).abv_mult
-            if sum(1 for x in s['glasses'] if x['alc'] >= strong) < 2: s['glasses'] = self.new_board()
+            free = 1 + int(((self.prog.get('CachedPassiveTotals') or {}).get('FreeChangeCountBonus') or 0)
+                           + ((self.prog.get('ActiveRoundTotals') or {}).get('FreeChangeCountBonus') or 0))
+            for _ in range(free):   # every free Change of the turn (souls add more), like the player does
+                if sum(1 for x in s['glasses'] if x['alc'] >= strong) >= 2: break
+                s['glasses'] = self.new_board()
         base = [b for b in s['player'].get('buffs', []) if b.get('source') != 'doping']
         s['player'] = dict(s['player'], buffs=base + [{'effect': 'OffsetAlcoholResult', 'value': -v, 'source': 'doping'}
                                                        for v, n in self.livers if n > 0])
