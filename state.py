@@ -173,8 +173,8 @@ class State:
 
     def reroll(self):
         """live drink-Change state: {'cost': next Change cost, 'count': Changes made this turn} or None"""
-        c = self.u.find('GA_MainGameState_PlayDrinkToBoard_C')
-        c = c and self.u.cls(c)   # the BlueprintGeneratedClass
+        c = self.u.find('GA_MainGameState_PlayDrinkToBoard_C', 'BlueprintGeneratedClass')
+        if not c: return None
         if not (self.reroll_ga and self.u.cls(self.reroll_ga) == c):
             self.reroll_ga = None
             for i, o in self.u.objects():
@@ -182,7 +182,9 @@ class State:
                     self.reroll_ga = o; break
         if not self.reroll_ga: return None
         V = lambda k: self.r.value_of(self.reroll_ga, 'GA_MainGameState_PlayDrinkToBoard_C', k)
-        return {'cost': V('RerollCost'), 'count': V('RerollCount')}
+        cost, count = V('RerollCost'), V('RerollCount')
+        if not isinstance(cost, int) or not isinstance(count, int): return None
+        return {'cost': cost, 'count': count}
 
     def progress(self):
         """Slower read of everything that changes between showdowns."""
