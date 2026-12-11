@@ -257,11 +257,16 @@ def main():
         try: checker.feed(snap)
         except Exception: log('verify error:' + chr(10) + traceback.format_exc())
         picking = snap['glasses'] and not any(g['selected_by'] for g in snap['glasses'])
-        key = json.dumps([snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
+        key = json.dumps([snap.get('rule_offer_open'), snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
                           (bg.get('progress') or {}).get('LastSuggestedFamRule'), state['target'],
                           json.dumps((bg.get('progress') or {}).get('Search'), default=str),
                           [(g['alc'], g['mult'], g['selected_by']) for g in snap['glasses']]], default=str)
         track_cool_off(snap)
+        if snap.get('rule_offer_open') != state.get('offer_open'):
+            state['offer_open'] = snap.get('rule_offer_open')
+            pr = bg.get('progress') or {}
+            log(f"rule offer screen {'open' if state['offer_open'] else 'closed'}: suggested={pr.get('LastSuggestedFamRule')} "
+                f"partner={pr.get('LastSuggestedFamRulePartner')} pending={pr.get('NextFamRule')}")
         if key != state.get('adv_key') and not state.get('busy'):
             state['adv_key'], state['busy'] = key, True
             state['lines'] = state.get('lines', [])[:1] + ['  thinking...']
@@ -277,18 +282,20 @@ def main():
                     adv = advisor.advise(snap, cool_off_used=co) if picking else None
                     lines = advisor.summary(snap, adv)
                     try:
-                        ro = planner.rule_offer_advice(snap, prog) if prog else None
+                        ro = planner.rule_offer_advice(snap, prog) if prog and snap.get('rule_offer_open') else None
                         ch = planner.change_advice(snap, prog, adv) if adv and prog else None
                         if ch: lines.append(('> ' if ch['worth'] else '  ') + ch['text'])
-                        if ro: lines.append(('> ' if ro['worth'] else '  ') + ro['text'])
+                        if ro: state['offer_line'] = ('> ' if ro['worth'] else '  ') + ro['text']
+                        else: state['offer_line'] = None
                     except Exception:
                         log('planner error:\n' + traceback.format_exc())
                     if co: lines.append(f"  Cool Off used {co}x this showdown" + (' - never a 3rd!' if co >= 2 else ''))
                     lines += routes.warnings(prog, tgt, co)
-                    if not snap['glasses']:   # between showdowns: only souls on offer and the route
+                    if not snap['glasses']:   # between turns/showdowns: souls on offer and the route
                         lines = routes.warnings(prog, tgt, co) + bar_lines(prog, tgt, co)
                     elif tgt:
                         lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")
+                    if state.get('offer_line'): lines.append(state['offer_line'])
                     state['adv'], state['lines'] = adv, lines
                 except Exception:
                     log('advisor error:\n' + traceback.format_exc())

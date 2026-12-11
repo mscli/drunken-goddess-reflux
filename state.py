@@ -141,6 +141,8 @@ class State:
             names.append(nm); eff += ab
         s['fam_effects'] = eff
         s['fam_rules'] = names
+        # Femme's "change the rule?" screen is up while this game-state ability runs
+        s['rule_offer_open'] = self.ability_active('GA_MainGameState_SuggestChangeRules_C')
         tr = self.r.value_of(sub, 'BCS_MainGameSubsystem', 'TrickUseRestriction') or {}
         s['trick_restriction'] = tr
         s['first_used_trick'] = p.i32(M('FirstUsedTrickSkillItemID'))
@@ -179,6 +181,25 @@ class State:
                 loc=struct.unpack('<ddd', p.read(rc + O('SceneComponent', 'RelativeLocation'), 24)) if rc else None))
         s['glasses'] = glasses
         return s
+
+    def live(self, cls_name):
+        """the live (non-default) instance of a Blueprint class, cached; searched again at most every 2 s"""
+        import time
+        cache = self.__dict__.setdefault('_live', {})
+        o, c, t = cache.get(cls_name, (0, 0, 0))
+        if o and c and self.u.cls(o) == c: return o
+        if time.time() - t < 2: return 0
+        c = self.u.find(cls_name, 'BlueprintGeneratedClass')
+        o = 0
+        if c:
+            for i, x in self.u.objects():
+                if self.u.cls(x) == c and not (self.name(x) or '').startswith('Default__'): o = x; break
+        cache[cls_name] = (o, c, time.time())
+        return o
+
+    def ability_active(self, cls_name):
+        o = self.live(cls_name)
+        return bool(o) and bool(self.r.value_of(o, cls_name, 'bIsActive'))
 
     def reroll(self):
         """live drink-Change state: {'cost': next Change cost, 'count': Changes made this turn} or None"""
