@@ -12,14 +12,24 @@ def _id(asset):
     except ValueError: return None
 
 
+CARD_NAME = {1: 'Check', 2: 'Double-Fist', 3: 'Cool Off', 4: "Demon's Blessing", 5: 'Bell of Confusion',
+             6: 'Breakthrough', 7: 'Doping', 8: 'Heaven or Hell', 9: 'Pukey Kiss', 10: 'Resetting Shot'}
+ADJ = {'LUST': 'Lustful', 'ENVY': 'Envious', 'GREED': 'Greedy', 'GLUTTONY': 'Gluttonous', 'SLOTH': 'Slothful',
+       'WRATH': 'Wrathful', 'PRIDE': 'Prideful', 'FAITH': 'Faithful', 'HOPE': 'Hopeful', 'CHARITY': 'Benevolent',
+       'COURAGE': 'Courageous', 'JUSTICE': 'Just', 'PRUDENCE': 'Prudent', 'ORDER': 'Orderly', 'ICE': 'Cursed',
+       'DAREKA': 'Lost', 'MISER': 'Miserly'}
+ROMAN = {1: 'I', 2: 'II', 3: 'III', 4: 'IV', 5: 'V'}
+
+
 def soul_name(d, sid=''):
-    """in-game name, or a readable one from the id for souls you haven't seen yet (SOULS_UNIQUE_LUST01 -> Lust soul 1)"""
+    """in-game name, or one in the game's style for souls you haven't met yet (SOULS_UNIQUE_LUST01 -> Lustful Soul I)"""
     if d.get('SoulName') and not d['SoulName'].startswith('SOULS_'): return d['SoulName']
     parts = (d.get('SoulID') or sid).split('_')
     if len(parts) >= 3:
-        word = ''.join(c for c in parts[-1] if c.isalpha()).capitalize()
-        num = ''.join(c for c in parts[-1] if c.isdigit()).lstrip('0')
-        return f"{word} soul {num}".strip()
+        word = ''.join(c for c in parts[-1] if c.isalpha())
+        num = int(''.join(c for c in parts[-1] if c.isdigit()) or 0)
+        name = f"{ADJ.get(word, word.capitalize())} Soul"
+        return name + (f' {ROMAN.get(num, num)}' if parts[1] == 'UNIQUE' else '')
     return sid
 
 
@@ -44,25 +54,27 @@ def value(d, prog, target=None):
         if did in unlocked: continue
         card = DRINK_CARD.get(did)
         v = 6 * CARD_POWER.get(card, 0.5)
-        if card == 9 and target in (9, 10): v += 25; why.append('needed for your ending route')
-        pts += v; why.append(f'unlocks a drink that gives card #{card}')
+        if card == 9 and target in (9, 10): v += 25
+        pts += v; why.append(f'adds {CARD_NAME.get(card, "a card")} to the deck')
     for card in ae.get('RankUpSkillItems') or []:
         cid = _id(card); to = ae.get('RankUpTo') or 0
         if ranks.get(cid, -1) < to:
-            pts += 2.5 * CARD_POWER.get(cid, 0.5); why.append(f'card #{cid} -> level {to + 1}')
-    if pe.get('AlcoholMaxBonus'): pts += 1.2 * pe['AlcoholMaxBonus']; why.append(f"+{pe['AlcoholMaxBonus']} max intoxication")
+            pts += 2.5 * CARD_POWER.get(cid, 0.5)
+            lv = 'MAX' if to >= 3 else to + 1
+            why.append(f'{CARD_NAME.get(cid, "card")} Lv{lv}' if cid in CARD_NAME else f'cards Lv{lv}')
+    if pe.get('AlcoholMaxBonus'): pts += 1.2 * pe['AlcoholMaxBonus']; why.append(f"+{pe['AlcoholMaxBonus']} max")
     if pe.get('FreeChangeCountBonus'): pts += 3 * pe['FreeChangeCountBonus']; why.append('+1 free Change')
     if pe.get('HandLimitBonus'): pts += 4 * pe['HandLimitBonus']; why.append('+1 hand size')
-    if ne.get('AlcoholMaxBonus'): pts += 0.5 * ne['AlcoholMaxBonus']; why.append(f"+{ne['AlcoholMaxBonus']} max next showdown")
-    if ne.get('RequiredAlcoholOffset'): pts += 2; why.append(f"cards need {-ne['RequiredAlcoholOffset']} less next showdown")
-    if ne.get('DrawSkillItemCount'): pts += 2 * ne['DrawSkillItemCount']; why.append('extra card next showdown')
-    if (ne.get('CoinGainedMultiplier') or 1) > 1: pts += 3; why.append(f"x{ne['CoinGainedMultiplier']:g} coins next showdown")
-    if ne.get('SpecialDrinkRateBoosts'): pts += 1; why.append('special drink more likely next showdown')
-    if ae.get('GrantKeyItems'): pts += 20; why.append('key item (needed to progress)')
+    if ne.get('AlcoholMaxBonus'): pts += 0.5 * ne['AlcoholMaxBonus']; why.append(f"+{ne['AlcoholMaxBonus']} max next fight")
+    if ne.get('RequiredAlcoholOffset'): pts += 2; why.append(f"cards -{-ne['RequiredAlcoholOffset']} req next fight")
+    if ne.get('DrawSkillItemCount'): pts += 2 * ne['DrawSkillItemCount']; why.append('+1 card next fight')
+    if (ne.get('CoinGainedMultiplier') or 1) > 1: pts += 3; why.append(f"x{ne['CoinGainedMultiplier']:g} coins next fight")
+    if ne.get('SpecialDrinkRateBoosts'): pts += 1; why.append('its drink shows up more')
+    if ae.get('GrantKeyItems'): pts += 20; why.append('key item')
     if d['SoulID'] == 'SOULS_UNIQUE_ICE03' and target != 4:
         owned = prog.get('AcquiredSoulCounts') or {}
         if owned.get('SOULS_UNIQUE_ICE01') and owned.get('SOULS_UNIQUE_ICE02'):
-            pts -= 100; why.append('! completes the Cursed set: changes the door choice into a bad end')
+            pts -= 100; why.append('completes the Cursed set (bad-end trap)')
     return pts, why
 
 
@@ -84,8 +96,7 @@ def offer_advice(soul_id, prog, target=None, k=None):
     coins = prog.get('CurrentCoins') or 0
     take = pts > 0 and coins >= c and pts >= c / 25
     name = soul_name(d, soul_id)
-    return dict(take=take, text=f"Soul: {name} ({c:g} coins) -> {'TAKE' if take else 'skip'}"
-                                + (f" - {', '.join(why[:2])}" if why else ''))
+    return dict(take=take, text=f"{'TAKE' if take else 'Skip'} {name} ({c:g}c)" + (f": {', '.join(why[:2])}" if why else ''))
 
 
 def shopping_list(prog, target=None, k=None, n=4):

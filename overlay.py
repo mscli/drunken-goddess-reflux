@@ -220,7 +220,18 @@ def main():
         if state.get('co_round') != state.get('kiss_round'): state['kiss_round'], state['kiss_used'] = state['co_round'], False
         state['co_prev'] = (ids, snap['player']['cur'], snap['player']['max'])
 
+    def log_search(prog):
+        se = prog.get('Search')
+        if not se: return
+        key = json.dumps([(x.get('id'), x.get('soul'), x.get('soul_id'), x.get('done')) for x in se.get('spots') or []]
+                         + [se.get('assign'), se.get('interacting')], default=str)
+        if key != state.get('search_key'):
+            state['search_key'] = key
+            with open(os.path.join(logdir, 'search.jsonl'), 'a', encoding='utf-8') as f:
+                f.write(json.dumps({'t': round(time.time(), 2), **se}, default=str) + chr(10))
+
     def bar_lines(prog, tgt, co):
+        log_search(prog)
         # between showdowns: the soul on offer, the best souls to look for, and the route checklist
         out = []
         se = prog.get('Search') or {}
@@ -232,10 +243,6 @@ def main():
             sid = by_asset.get(str(sid).split(' <')[0], sid)
             a = souls.offer_advice(sid, prog, tgt, k)
             if a: out.append(('> ' if a['take'] else '  ') + a['text'])
-        if se:
-            out.append(f"  searches left: {se.get('left')}/{se.get('max')}")
-            wish = souls.shopping_list(prog, tgt, k, 3)
-            if wish: out.append('  best souls to look for: ' + '; '.join(wish))
         if tgt:
             out.append(f"Route: {dict(routes.picker(prog)).get(tgt)}")
             for done, text in routes.steps(tgt, prog, co):
@@ -278,8 +285,8 @@ def main():
                         log('planner error:\n' + traceback.format_exc())
                     if co: lines.append(f"  Cool Off used {co}x this showdown" + (' - never a 3rd!' if co >= 2 else ''))
                     lines += routes.warnings(prog, tgt, co)
-                    if not snap['glasses']:
-                        lines += bar_lines(prog, tgt, co)
+                    if not snap['glasses']:   # between showdowns: only souls on offer and the route
+                        lines = routes.warnings(prog, tgt, co) + bar_lines(prog, tgt, co)
                     elif tgt:
                         lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")
                     state['adv'], state['lines'] = adv, lines
@@ -290,7 +297,7 @@ def main():
             threading.Thread(target=work, daemon=True).start()
         adv, lines = state['adv'], state['lines']
         if not state['panel']: return
-        if not snap['glasses'] and len(lines) <= 2: return
+        if not snap['glasses'] and not lines: return
         st_ = checker.stats
         if st_['ok'] + st_['bad']:
             lines = lines + [f"  model check: {st_['ok']}/{st_['ok'] + st_['bad']} turns exact" + (' (see logs/verify.jsonl)' if st_['bad'] else '')]

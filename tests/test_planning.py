@@ -15,7 +15,7 @@ K = {'souls': {
 class Souls(unittest.TestCase):
     def test_kiss_soul_is_top_for_fragment_route(self):
         a = souls.offer_advice('SOULS_UNIQUE_LUST01', {'CurrentCoins': 100}, target=9, k=K)
-        self.assertTrue(a['take']); self.assertIn('Lust soul 1', a['text'])
+        self.assertTrue(a['take']); self.assertIn('Lustful Soul I', a['text'])
 
     def test_third_cursed_soul_is_refused_unless_that_ending_is_wanted(self):
         prog = {'CurrentCoins': 100, 'AcquiredSoulCounts': {'SOULS_UNIQUE_ICE01': 1, 'SOULS_UNIQUE_ICE02': 1}}

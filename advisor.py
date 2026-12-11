@@ -57,7 +57,7 @@ def card_name(cid, level=None):
 
 
 def rule_list(effects):
-    return [RULE_NAMES.get(c, c).format(m=f'{m:g}') for c, m in effects]
+    return list(dict.fromkeys(RULE_NAMES.get(c.split('_')[-1] if c.startswith('BCS_') else c, c).format(m=f'{m:g}') for c, m in effects))
 
 
 def fmt(v):
@@ -482,14 +482,6 @@ def summary(s, adv):
     buffs = [f"{'Liver' if b['value'] < 0 else 'Buzz'} {b['value']:+d}" for b in P.get('buffs', [])
              if b.get('value') and 'OffsetAlcoholResult' in b['effect']]
     if buffs: lines.append('Your buffs: ' + ', '.join(buffs))
-    blocked = []
-    for h in s.get('hand', []):
-        if not ctx.usable(h, P['cur'], P['max'], s.get('coins', 0)):
-            base = (h['rank_req'] or [h['req']])[0]
-            need = P['max'] + base if h['req_relative'] else base * ctx.req_mult + ctx.req_add
-            why = 'sealed' if h['sealed'] or h['facedown'] else f'needs {fmt(need)}' if P['cur'] < need else 'coins/rule'
-            blocked.append(f"{card_name(card_id(h))} ({why})")
-    if blocked: lines.append('  Not usable now: ' + ', '.join(blocked))
     if adv:
         b = adv['best']
         for k, step in enumerate(b.steps, 1):
