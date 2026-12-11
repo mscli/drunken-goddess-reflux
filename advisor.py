@@ -249,6 +249,8 @@ def value(ctx, outs, cards=(), gain=()):
             if g == 'overkill' and fc - ctx.F['max'] < OVERKILL_MARGIN: v = 90      # a plain win doesn't advance the route
             if g == 'kiss' and not (ctx.kiss_used or 9 in cards): v = 120            # no Goddess Fragment from this win
             if g in ('lose', 'lose_overkill'): v = -100
+        elif lost and fc >= ctx.F['max']:
+            v = -60   # both bust in the same turn: the game calls it a draw (GA_MainGameState_BustBoth -> CS_Battle_Draw)
         elif lost:
             v = -400
             if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
