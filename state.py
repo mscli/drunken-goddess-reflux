@@ -1,0 +1,218 @@
+"""Reads the live game state from the running game (read-only).
+
+snapshot()  fast, every overlay tick: phase/turn, both drinkers, glasses, hand, active Femme rules, buffs.
+progress()  slower, every few seconds: souls, soul bonuses, card ranks, unlocked drinks/cards, keys,
+            wins, LEVEL, Femme's next rule, trick restrictions."""
+import json, re, struct
+from ue import UE
+from reflect import Reflect
+
+
+class Offsets:
+    """Property offsets looked up by name through Unreal reflection."""
+    def __init__(self, u):
+        self.u = u
+        self._cache = {}
+
+    def cls(self, name):
+        if name not in self._cache:
+            c = self.u.find(name, 'Class') or self.u.find(name)
+            self._cache[name] = (c, {n: o for n, o, s, f, cl in self.u.props(c)} if c else {})
+        return self._cache[name]
+
+    def __call__(self, clsname, prop):
+        return self.cls(clsname)[1][prop]
+
+
+def ability_name(cls_name):
+    return (cls_name or '?').replace('class ', '').replace('BCS_FamSkillAbility_', '') \
+        .replace('GA_FamSkillEffect_', '').removesuffix('_C')
+
+
+class State:
+    CLASSES = ('BCS_MainGameSubsystem', 'BCS_PlayerProgressSubsystem', 'BCS_SoulSubsystem', 'BCS_Drinker',
+               'BCS_DrinkerStatusComponent', 'BCS_GlassPlacementHandler', 'BCS_Glass', 'BCS_DrinkDataAsset',
+               'BCS_SkillItemDataAsset', 'BCS_FamSkillItemDataAsset', 'BCS_BartenderSelectGlassAlgorithmDataAsset',
+               'SceneComponent', 'Actor', 'BCS_SkillEffect', 'BCS_SkillEffect_ActivateDirectorAbility_Fam')
+
+    def __init__(self):
+        self.u = UE(); self.p = self.u.p
+        self.o = Offsets(self.u)
+        for c in self.CLASSES: self.o.cls(c)
+        self.r = Reflect(self.u, expand=lambda cn, o: 'Effect' in cn and 'DataAsset' not in cn)
+        self.sub = self.prog = self.souls = None
+        self.reroll_ga = None
+        self._icon_cache = {}
+
+    # ---------- object discovery ----------
+    def _isa(self, c, target):
+        for _ in range(24):
+            if not c: return False
+            if c == target: return True
+            c = self.p.u64(c + 0x40)
+        return False
+
+    def _valid(self, o, clsname):
+        return bool(o) and self._isa(self.u.cls(o), self.o.cls(clsname)[0])
+
+    def locate(self):
+        ms, pg, sl = (self.o.cls(n)[0] for n in ('BCS_MainGameSubsystem', 'BCS_PlayerProgressSubsystem', 'BCS_SoulSubsystem'))
+        self.sub = self.prog = self.souls = None
+        for i, o in self.u.objects():
+            c = self.u.cls(o)
+            if c not in (ms, pg, sl): continue
+            if (self.u.fname(o + 0x18) or '').startswith('Default__'): continue
+            if c == ms:
+                if self.p.u64(o + self.o('BCS_MainGameSubsystem', 'GlassPlacementHandler')): self.sub = o
+            elif c == pg: self.prog = o
+            else: self.souls = o
+
+    def ensure(self):
+        if not (self._valid(self.sub, 'BCS_MainGameSubsystem') and self._valid(self.prog, 'BCS_PlayerProgressSubsystem')):
+            self.locate()
+        return bool(self.sub and self.prog)
+
+    # ---------- helpers ----------
+    def name(self, o):
+        return self.u.fname(o + 0x18) if o else None
+
+    def tarray(self, a):
+        d, n = self.p.u64(a), self.p.i32(a + 8)
+        if not d or n <= 0 or n > 256: return []
+        raw = self.p.read(d, 8 * n) or b''
+        return [struct.unpack_from('<Q', raw, 8 * i)[0] for i in range(len(raw) // 8)]
+
+    def icon(self, asset, cls):
+        o = self.p.u64(asset + self.o(cls, 'Icon'))
+        if o not in self._icon_cache: self._icon_cache[o] = self.name(o) or ''
+        return self._icon_cache[o]
+
+    def flag(self, a):
+        return bool((self.p.read(a, 1) or b'\0')[0] & 1)
+
+    def drinker(self, d):
+        if not d: return None
+        st = self.p.u64(d + self.o('BCS_Drinker', 'DrinkerStatus'))
+        S = lambda k: st + self.o('BCS_DrinkerStatusComponent', k)
+        buffs = []
+        for e in self.tarray(S('DrinkResultEffects')):
+            v = self.r.dump(e, 1)
+            buffs.append({'effect': v.get('_class', '?').removeprefix('BP_SkillEffect_').removesuffix('_C'),
+                          'value': v.get('Value'), 'source': v.get('OwnerSkillItem')})
+        hist = self.r.value_of(st, 'BCS_DrinkerStatusComponent', 'DrinkHistory', depth=0) or {}
+        return dict(cur=self.p.i32(S('AlcoholCurrent')), max=self.p.i32(S('AlcoholMax')),
+                    level=self.p.i32(S('Level')), busted=self.flag(S('bBusted')),
+                    glasses_drunk=sum(len(v.get('Drinks', [])) for v in hist.values() if isinstance(v, dict)),
+                    total_consumed=self.p.i32(S('TotalAlcoholConsumed')), buffs=buffs)
+
+    # ---------- snapshot ----------
+    def snapshot(self):
+        if not self.ensure(): return None
+        p, O = self.p, self.o
+        sub, prog = self.sub, self.prog
+        M = lambda k: sub + O('BCS_MainGameSubsystem', k)
+        G = lambda k: prog + O('BCS_PlayerProgressSubsystem', k)
+        player, fam = p.u64(M('Player')), p.u64(M('Bartender'))
+        s = dict(
+            phase=p.i32(M('CurrentPhase')), turn=p.i32(M('CurrentTurn')),
+            rule_gauge=p.i32(M('FamRuleGauge')),
+            reverse_select=self.flag(M('bIsReverseGlassSelect')),
+            coin_gain_mult=p.f32(M('CoinGainedMultiplier')), coin_use_mult=p.f32(M('CoinUsedMultiplier')),
+            player=self.drinker(player), fam=self.drinker(fam),
+            coins=p.i32(G('CurrentCoins')), lives=p.i32(G('CurrentLP')), player_level=p.i32(G('CurrentPlayerLevel')),
+            xp=p.i32(G('CurrentTotalXP')), game_level=p.i32(G('CurrentGameLevel')), round=p.i32(G('CurrentRound')),
+            hand_limit=p.i32(G('BaseHandLimit')),
+        )
+        # Femme's rules: running ability effects that are still active
+        eff = []
+        E = lambda k: O('BCS_SkillEffect_ActivateDirectorAbility_Fam', k)
+        for e in self.tarray(M('RunningSkillEffects')):
+            if self.name(self.u.cls(e)) != 'BCS_SkillEffect_ActivateDirectorAbility_Fam': continue
+            if not self.flag(e + O('BCS_SkillEffect', 'bIsActive')): continue
+            eff.append((ability_name(self.name(p.u64(e + E('FamAbilityClass')))), round(p.f32(e + E('EventMagnitude')), 3)))
+        s['fam_effects'] = eff
+        s['fam_rules'] = [self.icon(f, 'BCS_FamSkillItemDataAsset') or self.name(f) for f in self.tarray(M('CurrentFamSkills'))]
+        tr = self.r.value_of(sub, 'BCS_MainGameSubsystem', 'TrickUseRestriction') or {}
+        s['trick_restriction'] = tr
+        s['first_used_trick'] = p.i32(M('FirstUsedTrickSkillItemID'))
+        s['drink_draw'] = self.r.value_of(sub, 'BCS_MainGameSubsystem', 'DrinkDrawModifier', depth=1) or {}
+        # hand
+        hand = []
+        for it in self.tarray(G('CurrentSkillItems')):
+            I = lambda k: it + O('BCS_SkillItemDataAsset', k)
+            icon = self.icon(it, 'BCS_SkillItemDataAsset')
+            m = re.search(r'LEVEL(\d)', icon)
+            ranks = self.r.value_of(it, 'BCS_SkillItemDataAsset', 'RankRequiredAlcohol') or []
+            hand.append(dict(id=p.i32(I('SkillItemID')), icon=icon, level=int(m.group(1)) if m else 1,
+                             req=p.i32(I('RequiredAlcohol')), rank_req=ranks,
+                             req_relative=(p.read(I('RankRequiredAlcoholMode'), 1) or b'\0')[0] == 1,
+                             sealed=self.flag(I('bIsSealed')), facedown=self.flag(I('bIsFaceDown'))))
+        s['hand'] = hand
+        # glasses
+        glasses = []
+        gph = p.u64(M('GlassPlacementHandler'))
+        for g in self.tarray(gph + O('BCS_GlassPlacementHandler', 'GlassesOnBoard')) if gph else []:
+            d = p.u64(g + O('BCS_Glass', 'DrinkData'))
+            if not d: continue
+            D = lambda k: d + O('BCS_DrinkDataAsset', k)
+            sel, plc = p.u64(g + O('BCS_Glass', 'SelectedBy')), p.u64(g + O('BCS_Glass', 'PlacedBy'))
+            who = lambda x: None if not x else ('player' if x == player else ('fam' if x == fam else self.name(x)))
+            rc = p.u64(g + O('Actor', 'RootComponent'))
+            flags = p.read(g + O('BCS_Glass', 'bIsOpenedToPlayer'), 3) or b'\0\0\0'
+            glasses.append(dict(
+                drink_id=p.i32(D('DrinkID')), icon=self.icon(d, 'BCS_DrinkDataAsset'),
+                alc=p.i32(D('Alcohol')), final=p.i32(D('FinalAlcohol')), result=p.i32(D('ResultAlcohol')),
+                blessings=p.i32(D('AppliedBlessingCount')), mult=p.f32(g + O('BCS_Glass', 'EffectToDrink')),
+                ignore_glass_effects=self.flag(D('bIgnorePerGlassAlcoholEffects')),
+                follows_fam=self.flag(D('bAlcoholFollowsBartender')),
+                selected_by=who(sel), placed_by=who(plc),
+                opened=bool(flags[0] & 1), known_player=bool(flags[1] & 1), known_fam=bool(flags[2] & 1),
+                loc=struct.unpack('<ddd', p.read(rc + O('SceneComponent', 'RelativeLocation'), 24)) if rc else None))
+        s['glasses'] = glasses
+        return s
+
+    def reroll(self):
+        """live drink-Change state: {'cost': next Change cost, 'count': Changes made this turn} or None"""
+        c = self.u.find('GA_MainGameState_PlayDrinkToBoard_C')
+        c = c and self.u.cls(c)   # the BlueprintGeneratedClass
+        if not (self.reroll_ga and self.u.cls(self.reroll_ga) == c):
+            self.reroll_ga = None
+            for i, o in self.u.objects():
+                if self.u.cls(o) == c and not (self.name(o) or '').startswith('Default__'):
+                    self.reroll_ga = o; break
+        if not self.reroll_ga: return None
+        V = lambda k: self.r.value_of(self.reroll_ga, 'GA_MainGameState_PlayDrinkToBoard_C', k)
+        return {'cost': V('RerollCost'), 'count': V('RerollCount')}
+
+    def progress(self):
+        """Slower read of everything that changes between showdowns."""
+        if not self.ensure(): return None
+        V = lambda o, c, k, d=0: self.r.value_of(o, c, k, depth=d)
+        prog, sub = self.prog, self.sub
+        P = 'BCS_PlayerProgressSubsystem'
+        ref = lambda x: x.split(' <')[0] if isinstance(x, str) else x
+        out = {k: V(prog, P, k) for k in (
+            'CurrentGameLevel', 'CurrentRound', 'ClearedRound', 'CurrentLevelWinCount', 'CurrentCoins', 'CurrentLP',
+            'CurrentMaxLP', 'CurrentPlayerLevel', 'CurrentTotalXP', 'CurrentAlcoholMax', 'PersistentAlcoholMaxBonus',
+            'BaseHandLimit', 'CurrentSoulCapacity', 'CurrentSoulVariety', 'InitialActiveTrickCount',
+            'InitialActiveTrickCountBonus', 'SkillItemRanks', 'CurrentRunAlcoholConsumed', 'bStartNewGame')}
+        out['UnlockedDrinks'] = [ref(x) for x in V(prog, P, 'UnlockedDrinks') or []]
+        out['UnlockedSkillItems'] = [ref(x) for x in V(prog, P, 'UnlockedSkillItems') or []]
+        if self.souls and self._valid(self.souls, 'BCS_SoulSubsystem'):
+            S = 'BCS_SoulSubsystem'
+            for k in ('AcquiredSoulCounts', 'OwnedKeyItemIDs', 'EverAcquiredKeyItemIDs', 'PendingNextRoundSoulIDs',
+                      'CachedPassiveTotals', 'ActiveRoundTotals'):
+                out[k] = V(self.souls, S, k, 1)
+        M = 'BCS_MainGameSubsystem'
+        out['NextFamRule'] = ref(V(sub, M, 'PendingNextFamSkill'))
+        out['LastSuggestedFamRule'] = ref(V(sub, M, 'LastSuggestedFamSkill'))
+        out['NextFamRulePartner'] = ref(V(sub, M, 'PendingNextFamSkillPartner'))
+        out['LastSuggestedFamRulePartner'] = ref(V(sub, M, 'LastSuggestedFamSkillPartner'))
+        out['CoolOffAlcoholOverride'] = V(sub, M, 'CoolOffAlcoholOverride')
+        out['Reroll'] = self.reroll()
+        return out
+
+
+if __name__ == '__main__':
+    st = State()
+    print(json.dumps({'snapshot': st.snapshot(), 'progress': st.progress()}, indent=1, ensure_ascii=False, default=str))

@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 rules.md
 *.log
+logs/
+SPEC.md
+knowledge.json

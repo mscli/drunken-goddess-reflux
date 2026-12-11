@@ -1,0 +1,358 @@
+"""Showdown solver. Given a live snapshot (state.py), it enumerates every legal line for this turn:
+cards to play first (Cool Off, Demon's Blessing, Heaven or Hell, Doping, Resetting Shot), then how the glasses
+are taken (normal pick, Double-Fist, Bell of Confusion, Pukey Kiss, Breakthrough), and scores each line by an
+expectimax over Femme's pick and the next turn's random board.
+
+Exact (read from the game): glass values, card ranks and their numbers, active rules, buffs, requirement
+offsets, trick tax. Estimated (marked "est."): Femme's glass-pick logic (only its parameters are data; the
+code is compiled), Breakthrough's pick order, Heaven or Hell timing at high ranks, Last Call reset."""
+import itertools, re
+import knowledge
+
+# ---------- names ----------
+CARD = {1: 'Check', 2: 'Double-Fist', 3: 'Cool Off', 4: "Demon's Blessing", 5: 'Bell of Confusion',
+        6: 'Breakthrough', 7: 'Doping', 8: 'Heaven or Hell', 9: 'Pukey Kiss', 10: 'Resetting Shot'}
+ICON_CARD = {'Pukeykiss': 9, 'Resetshot': 10, 'Demonliver': 101, 'Baddrunk': 201}
+RULE_NAMES = {'MultiplyGlassAlcohol': 'x{m} ABV', 'MultiplyCostCoin': 'x{m} coins', 'FamDrinkReducesAlcohol': "Demon's Decree",
+              'OverkillOnlyFinish': 'Last Call', 'PlayerMaxDownUnlessStronger': "Femme's Blessing",
+              'HalveFamAlcoholAstequila': 'Astaquila', 'ChangeAllTricksRandom': 'Chaos Trick', 'LockRandomTrickType': 'Limit',
+              'ReplaceRandomTrick': 'Hangover', 'RestrictTrickUse': 'Brain Fog', 'SealRandomTricks': 'Sealed cards',
+              'BlindShuffleTricks': 'Blind shuffle', 'ModifyDrinkDraw': 'Drink draw changed', 'TrickTax': 'Trick Tax',
+              'BanDrinksUsedThisTurn': 'Drink ban', 'BrainFog': 'Brain Fog', 'SuddenDeath': 'Sudden Death',
+              'Astakila': 'Astaquila', 'InfernoSeven': 'Inferno Seven', 'BlessDrinksFamDrank': 'Femme blesses drinks', 'Armageddon': 'Armageddon'}
+POS = ['LEFT', 'MIDDLE', 'RIGHT']
+ASMORETTO = 70
+
+# value of keeping a card for later turns (in "Femme intoxication points"), used only as a tie-break cost
+CARD_KEEP = {1: 0.3, 2: 2.5, 3: 3.0, 4: 4.0, 5: 5.0, 6: 2.0, 7: 1.5, 8: 2.5, 9: 6.0, 10: 0.5}
+
+# Femme pick defaults; overwritten from DA_Fam_SelectGrassAlgorithm when knowledge.json has it
+ALGO = dict(AmarettoPickChance=1.0, CenterGlassLowDegreePickChance=0.5, CenterGlassDegreeThreshold=1,
+            PlayerIntoxicationThreshold=3, FamLimitMargin=5, FamLimitPercentThreshold=0.2)
+OVERKILL_MARGIN = 10
+P_NEAR_LIMIT_LOW = 0.85   # est.: near her limit she takes the weakest glass this often
+
+
+def _load_knowledge():
+    global OVERKILL_MARGIN
+    k = knowledge.load()
+    for v in (k.get('fam_pick') or {}).values():
+        ALGO.update({a: v[a] for a in ALGO if a in v})
+    for v in (k.get('main_rule') or {}).values():
+        OVERKILL_MARGIN = v.get('OverkillAlcoholMargin', OVERKILL_MARGIN)
+    return k
+
+
+K = _load_knowledge()
+
+
+def card_id(h):
+    if h['id']: return h['id']
+    m = re.match(r'T_CARD_I_\d\d_([A-Za-z]+)_', h.get('icon') or '')
+    return ICON_CARD.get(m.group(1), 0) if m else 0
+
+
+def card_name(cid, level=None):
+    n = CARD.get(cid) or ("Demon's Liver" if 101 <= cid <= 104 else 'Bad Buzz' if 201 <= cid <= 204 else f'card {cid}')
+    return n if not level or level == 1 else f'{n} L{level}'
+
+
+def rule_list(effects):
+    return [RULE_NAMES.get(c, c).format(m=f'{m:g}') for c, m in effects]
+
+
+def fmt(v):
+    v = round(v, 1)
+    return str(int(v)) if v == int(v) else str(v)
+
+
+# ---------- rules context ----------
+class Ctx:
+    def __init__(self, s, extra_req=0):
+        self.s = s
+        self.P, self.F = dict(s['player']), dict(s['fam'])
+        eff = {c: m for c, m in s.get('fam_effects', [])}
+        self.decree = 'FamDrinkReducesAlcohol' in eff
+        self.last_call = 'OverkillOnlyFinish' in eff or any('OverkillOnly' in b['effect'] for b in s['fam'].get('buffs', []))
+        self.blessing = 'PlayerMaxDownUnlessStronger' in eff
+        self.abv_mult = eff.get('MultiplyGlassAlcohol', 1) or 1
+        tr = s.get('trick_restriction') or {}
+        self.req_mult = tr.get('RequiredAlcoholMultiplier') or 1.0
+        self.req_add = (tr.get('RequiredAlcoholAddition') or 0) + extra_req
+        self.req_vs_fam = tr.get('bRequirePlayerAlcoholAtLeastBartender', False)
+        self.lock_first = tr.get('bLockToFirstUsedSkillItemID', False)
+        self.trick_cost = (tr.get('TrickUseCoinCost') or 0) * (s.get('coin_use_mult') or 1)
+        self.p_off = sum(b['value'] or 0 for b in s['player'].get('buffs', []) if 'OffsetAlcoholResult' in b['effect'])
+        self.f_off = sum(b['value'] or 0 for b in s['fam'].get('buffs', []) if 'OffsetAlcoholResult' in b['effect'])
+
+    def p_gain(self, g):
+        v = g['abv']
+        if g.get('ignore_glass_effects') or not self.p_off: return v
+        return max(v + self.p_off, min(v, 0))   # est.: a Liver can't turn a drink into negative gain
+
+    def f_delta(self, g):
+        v = g['abv'] if g.get('ignore_glass_effects') else max(g['abv'] + self.f_off, min(g['abv'], 0))
+        return -v if self.decree else v
+
+    def fam_needed(self):
+        return self.F['max'] + (OVERKILL_MARGIN if self.last_call else 0)
+
+    def near_limit(self, fcur):
+        room = self.F['max'] - fcur
+        return room <= ALGO['FamLimitMargin'] or room <= ALGO['FamLimitPercentThreshold'] * self.F['max']
+
+    def usable(self, h, cur, mx, coins):
+        if h['sealed'] or h['facedown']: return False
+        if self.trick_cost and coins < self.trick_cost: return False
+        if self.req_vs_fam and cur < self.F['cur']: return False
+        base = (h['rank_req'] or [h['req']])[0]
+        need = mx + base if h['req_relative'] else base * self.req_mult + self.req_add
+        return cur >= need
+
+
+# ---------- Femme's pick (est.) ----------
+def fam_pick_probs(ctx, rem, fcur):
+    n = len(rem)
+    if n <= 1: return [1.0] * n
+    for i, g in enumerate(rem):
+        if g.get('drink_id') == ASMORETTO and ALGO['AmarettoPickChance'] >= 1:
+            return [1.0 if j == i else 0.0 for j in range(n)]
+    probs = [0.0] * n
+    left = 1.0
+    ctr = [i for i, g in enumerate(rem) if g['pos'] == 1 and g['abv'] <= ALGO['CenterGlassDegreeThreshold']]
+    if ctr:
+        probs[ctr[0]] += ALGO['CenterGlassLowDegreePickChance']; left -= ALGO['CenterGlassLowDegreePickChance']
+    vals = [g['abv'] for g in rem]
+    hi, lo = max(vals), min(vals)
+    if hi == lo:
+        return [p + left / n for p in probs]
+    p_hi = 1 - P_NEAR_LIMIT_LOW if ctx.near_limit(fcur) else 1.0
+    his = [i for i, v in enumerate(vals) if v == hi]; los = [i for i, v in enumerate(vals) if v == lo]
+    for i in his: probs[i] += left * p_hi / len(his)
+    for i in los: probs[i] += left * (1 - p_hi) / len(los)
+    return probs
+
+
+# ---------- outcomes ----------
+def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
+    """mine: glasses you drink; fams: list of (prob, [glasses Femme drinks]).
+    Returns list of (prob, p_cur, p_max, f_cur, won, lost)."""
+    P, F = ctx.P, ctx.F
+    my = sum(ctx.p_gain(g) for g in mine) * my_mult
+    out = []
+    for prob, fg in fams:
+        if prob <= 0: continue
+        fd = sum(ctx.f_delta(g) for g in fg)
+        pc, pm, fc = P['cur'], P['max'], F['cur']
+        if kiss: fc += my
+        else: pc += my
+        if ctx.blessing and fg and sum(g['abv'] for g in mine) <= max(g['abv'] for g in fg):
+            pm -= 10   # est.: "max -10 unless you out-drink her"
+        fc += fd
+        lost = pc >= pm
+        won = not lost and fc >= ctx.fam_needed()
+        if ctx.last_call and not won and fc >= F['max']:
+            fc = F['max'] - 6   # est.: Last Call resets a non-overkill finish
+        out.append((prob, pc, pm, fc, won, lost))
+    return out
+
+
+def leaf(ctx, pc, pm, fc):
+    """heuristic value of a non-terminal state, in Femme-points (higher is better for you)"""
+    f_room = ctx.fam_needed() - fc
+    p_room = pm - pc
+    strong = 5 * ctx.abv_mult
+    # your headroom is a resource: worth more when she still needs a lot compared to what you can take
+    lam = min(2.0, max(0.25, 0.5 * f_room / max(1, p_room)))
+    danger = -lam * min(p_room, max(f_room, 5))
+    if p_room <= strong: danger += (strong + 1 - p_room) * 3.0
+    if p_room <= 1: danger += 40
+    return -f_room - danger
+
+
+def value(ctx, outs):
+    ev = 0.0; pw = pl = 0.0
+    for prob, pc, pm, fc, won, lost in outs:
+        if won: v = 200 + (fc - ctx.fam_needed())   # overkill margin is a small bonus (coins)
+        elif lost: v = -400
+        else: v = leaf(ctx, pc, pm, fc)
+        ev += prob * v; pw += prob * won; pl += prob * lost
+    return ev, pw, pl
+
+
+# ---------- enumeration ----------
+class Line:
+    def __init__(self, steps, outs, take, cards, ctx, est=False):
+        self.steps, self.take, self.cards, self.est = steps, take, cards, est
+        self.ev, self.p_win, self.p_bust = value(ctx, outs)
+        keep = sum(CARD_KEEP.get(c, 0.5) for c in cards)
+        self.score = self.ev - 0.6 * keep - 0.02 * ctx.trick_cost * len(cards)
+        self.f_gain = sum(o[0] * (o[3] - ctx.F['cur']) for o in outs)
+        self.p_gain = sum(o[0] * (o[1] - ctx.P['cur']) for o in outs)
+
+
+def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
+    """all ways to end the turn from board G; have = {card_id: [levels]} still playable"""
+    lines = []
+    fc = ctx.F['cur']
+
+    def fam_from(rem):
+        return [(p, [g]) for p, g in zip(fam_pick_probs(ctx, rem, fc), rem)]
+
+    for i, g in enumerate(G):
+        rem = G[:i] + G[i + 1:]
+        lines.append(Line(pre_steps + [f"take {POS[g['pos']]} ({fmt(g['abv'])})"],
+                          resolve(ctx, [g], fam_from(rem)), g['pos'], pre_cards, ctx, est))
+        if 9 in have:
+            lines.append(Line(pre_steps + [f"Pukey Kiss, take {POS[g['pos']]} ({fmt(g['abv'])}) - it goes to Femme"],
+                              resolve(ctx, [g], fam_from(rem), kiss=True), g['pos'], pre_cards + [9], ctx, est))
+        if 5 in have and len(rem) >= 2:
+            fail = {1: .5, 2: .3, 3: .1}.get(max(have[5]), 0.0)
+            fams = [(1 - fail, rem)] + [(fail * p, x) for p, x in fam_from(rem)]
+            lines.append(Line(pre_steps + [f"Bell of Confusion, take {POS[g['pos']]} ({fmt(g['abv'])})"
+                                           + (f" ({fail:.0%} fail)" if fail else '')],
+                              resolve(ctx, [g], fams), g['pos'], pre_cards + [5], ctx, est))
+    if 2 in have and len(G) >= 3:
+        half = {1: 0, 2: .1, 3: .25, 4: .5}.get(max(have[2]), 0)
+        for a, b in itertools.combinations(range(len(G)), 2):
+            rest = [g for k, g in enumerate(G) if k not in (a, b)]
+            mine = [G[a], G[b]]
+            outs = [(o[0] * (1 - half),) + o[1:] for o in resolve(ctx, mine, fam_from(rest))]
+            if half:
+                outs += [(o[0] * half,) + o[1:] for o in resolve(ctx, mine, fam_from(rest), my_mult=0.5)]
+            lines.append(Line(pre_steps + [f"Double-Fist: drink {POS[G[a]['pos']]} + {POS[G[b]['pos']]} "
+                                           f"({fmt(G[a]['abv'] + G[b]['abv'])}), Femme gets the other"],
+                              outs, None, pre_cards + [2], ctx, est))
+    if 6 in have and len(G) >= 3:
+        for i, g in enumerate(G):
+            rem = G[:i] + G[i + 1:]
+            # est.: after a smash Femme picks first from the two left, you drink the other
+            fams = []
+            outs = []
+            for p, f in zip(fam_pick_probs(ctx, rem, fc), rem):
+                mine = [x for x in rem if x is not f]
+                outs += [(p * o[0],) + o[1:] for o in resolve(ctx, mine, [(1.0, [f])])]
+            lines.append(Line(pre_steps + [f"Breakthrough: smash {POS[g['pos']]} ({fmt(g['abv'])})"],
+                              outs, None, pre_cards + [6], ctx, True))
+    return lines
+
+
+def advise(s, cool_off_used=0, extra_req=0):
+    ctx = Ctx(s, extra_req)
+    gl = [g for g in s['glasses'] if g.get('loc') and not g.get('selected_by')]
+    if len(gl) < 2: return None
+    gl.sort(key=lambda g: g['loc'][0])
+    G = [dict(g, pos=(0 if g['loc'][0] < -5 else 2 if g['loc'][0] > 5 else 1),
+              abv=g['alc'] * (g['mult'] or 1)) for g in gl]
+    coins = s.get('coins', 0)
+    have = {}
+    for h in s['hand']:
+        cid = card_id(h)
+        if ctx.lock_first and s.get('first_used_trick', -1) not in (-1, 0, cid): continue
+        if ctx.usable(h, ctx.P['cur'], ctx.P['max'], coins):
+            have.setdefault(cid, []).append(h.get('level', 1))
+    lines = []
+    lines += finishers(ctx, G, have, [], [])
+
+    def minus(hv, cid):
+        hv = {k: list(v) for k, v in hv.items()}
+        hv[cid].pop()
+        if not hv[cid]: del hv[cid]
+        return hv
+
+    # one or two "setup" cards before the finisher
+    def setups(G, hv):
+        if 4 in hv:
+            k = 1 + max(hv[4])
+            for i in range(len(G)):
+                G2 = [dict(g, abv=g['abv'] * k) if j == i else g for j, g in enumerate(G)]
+                yield f"Demon's Blessing on {POS[G[i]['pos']]} (x{k} -> {fmt(G2[i]['abv'])})", G2, minus(hv, 4), 4, False
+        if 8 in hv:
+            lvl = max(hv[8])
+            for i in range(len(G)):
+                for name, v in (('Water', -3), ('Hellspirytus', 9)):
+                    G2 = [dict(g, abv=v * ctx.abv_mult, ignore_glass_effects=(v < 0)) if j == i else g for j, g in enumerate(G)]
+                    yield (f"Heaven or Hell on {POS[G[i]['pos']]} -> {name}" + ('' if lvl >= 3 else ' (coin flip)'),
+                           G2, minus(hv, 8), 8, lvl < 3)
+        if 3 in hv and cool_off_used < 2:
+            yield 'Cool Off', G, minus(hv, 3), 3, False
+
+    for txt, G2, hv2, cid, flip in setups(G, have):
+        sub = finishers(ctx if cid != 3 else _cooled(ctx, have[3]), G2, hv2, [txt], [cid], est=flip)
+        lines += sub
+        for txt2, G3, hv3, cid2, flip2 in setups(G2, hv2):
+            if cid2 == 3 and cid == 3: continue
+            c2 = _cooled(ctx, have[3]) if 3 in (cid, cid2) else ctx
+            lines += finishers(c2, G3, hv3, [txt, txt2], [cid, cid2], est=flip or flip2)
+    # Heaven or Hell at low rank is a coin flip: merge the Water/Hellspirytus lines into one 50/50 line
+    lines = _merge_coin_flips(lines)
+    lines.sort(key=lambda l: -l.score)
+    best = lines[0]
+    notes = []
+    if best.p_bust > 0.001: notes.append(f"! {best.p_bust:.0%} chance you bust")
+    if best.p_win > 0.001: notes.append(f"{best.p_win:.0%} chance this finishes her")
+    if ctx.trick_cost and best.cards: notes.append(f"costs {fmt(ctx.trick_cost * len(best.cards))} coins (Trick Tax)")
+    if ctx.last_call: notes.append(f"Last Call: she must reach {ctx.fam_needed()}")
+    return dict(best=best, alts=lines[1:4], notes=notes, ctx=ctx, glasses=G, n_lines=len(lines))
+
+
+def _cooled(ctx, levels):
+    lvl = max(levels)
+    cards = (K.get('cards') or {}).get('3', {})
+    try:
+        effs = cards['SkillDataMap']['1']['RankDataMap'][str(lvl - 1)]['SkillEffects']
+        d_cur = next(e['Value'] for e in effs if 'AddAlcoholToPlayer' in e['_class'])
+        d_max = next(e['Value'] for e in effs if 'AddAlcoholMax' in e['_class'])
+    except (KeyError, StopIteration, TypeError):
+        d_cur, d_max = (-10, -1) if lvl >= 4 else (-8, -4 + lvl)
+    c = Ctx.__new__(Ctx); c.__dict__.update(ctx.__dict__)
+    c.P = dict(ctx.P, cur=max(0, ctx.P['cur'] + d_cur), max=ctx.P['max'] + d_max)
+    return c
+
+
+def _merge_coin_flips(lines):
+    out, flips = [], {}
+    for l in lines:
+        if l.est and l.steps and 'coin flip' in l.steps[0]:
+            key = l.steps[0].split(' -> ')[0]
+            rest = tuple(l.steps[1:])
+            flips.setdefault(key, {}).setdefault('Water' if 'Water' in l.steps[0] else 'Hell', []).append(l)
+        else:
+            out.append(l)
+    for key, d in flips.items():
+        w, h = d.get('Water', []), d.get('Hell', [])
+        if not w or not h: continue
+        bw, bh = max(w, key=lambda l: l.score), max(h, key=lambda l: l.score)
+        m = Line.__new__(Line)
+        m.steps = [key + ' (coin flip)', 'if Water: ' + ' / '.join(bw.steps[1:]), 'if Hellspirytus: ' + ' / '.join(bh.steps[1:])]
+        m.take, m.cards, m.est = None, bw.cards, True
+        for a in ('ev', 'p_win', 'p_bust', 'score', 'f_gain', 'p_gain'):
+            setattr(m, a, 0.5 * getattr(bw, a) + 0.5 * getattr(bh, a))
+        out.append(m)
+    return out
+
+
+def summary(s, adv):
+    P, F = s['player'], s['fam']
+    ctx = adv['ctx'] if adv else Ctx(s)
+    lines = [f"You {P['cur']}/{P['max']}   Femme {F['cur']}/{F['max']} (needs {ctx.fam_needed() - F['cur']})"]
+    rules = rule_list(s.get('fam_effects', []))
+    if rules: lines.append('Rules: ' + ', '.join(rules))
+    buffs = [f"{'Liver' if b['value'] < 0 else 'Buzz'} {b['value']:+d}" for b in P.get('buffs', [])
+             if b.get('value') and 'OffsetAlcoholResult' in b['effect']]
+    if buffs: lines.append('Your buffs: ' + ', '.join(buffs))
+    blocked = []
+    for h in s.get('hand', []):
+        if not ctx.usable(h, P['cur'], P['max'], s.get('coins', 0)):
+            base = (h['rank_req'] or [h['req']])[0]
+            need = P['max'] + base if h['req_relative'] else base * ctx.req_mult + ctx.req_add
+            why = 'sealed' if h['sealed'] or h['facedown'] else f'needs {fmt(need)}' if P['cur'] < need else 'coins/rule'
+            blocked.append(f"{card_name(card_id(h))} ({why})")
+    if blocked: lines.append('  Not usable now: ' + ', '.join(blocked))
+    if adv:
+        b = adv['best']
+        for k, step in enumerate(b.steps, 1):
+            lines.append(f'> {k}. {step}')
+        lines.append(f"  Femme {b.f_gain:+.1f}  you {b.p_gain:+.1f}" + ('  (est.)' if b.est else ''))
+        lines += ['  ' + n for n in adv['notes']]
+    return lines

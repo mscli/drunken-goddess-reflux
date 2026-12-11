@@ -1,7 +1,15 @@
 """Pukey Goddess glass overlay: shows each glass's real ABV above it.
 Read-only: it only reads game memory, never writes."""
-import ctypes, ctypes.wintypes as wt, math, struct, time, tkinter as tk
+import ctypes, ctypes.wintypes as wt, math, os, struct, time, traceback, tkinter as tk
+
+LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'overlay.log')
+def log(msg):
+    try:
+        with open(LOG, 'a', encoding='utf-8') as f: f.write(time.strftime('%H:%M:%S ') + msg + '\n')
+    except OSError: pass
 from ue import UE
+from state import State
+import advisor, planner, knowledge, json, threading
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 user32 = ctypes.windll.user32
@@ -119,14 +127,31 @@ def game_rect(pid):
 
 def main():
     rd = Reader()
+    st = State()
+    logdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs'); os.makedirs(logdir, exist_ok=True)
     root = tk.Tk(); root.overrideredirect(True); root.attributes('-topmost', True)
     root.attributes('-transparentcolor', KEY); root.config(bg=KEY)
     cv = tk.Canvas(root, bg=KEY, highlightthickness=0); cv.pack(fill='both', expand=True)
     root.update()
     hwnd = user32.GetParent(root.winfo_id())
     ex = user32.GetWindowLongW(hwnd, -20)
-    user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20 | 0x80)   # layered, click-through, toolwindow
-    state = {'geo': None, 'on': True, 'flash': 0.0, 'f8': False}
+    user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20 | 0x80 | 0x08000000)   # layered, click-through, toolwindow
+    state = {'geo': None, 'on': True, 'flash': 0.0, 'f8': False, 'cool_off': 0, 'adv': None, 'lines': []}
+    bg = {}
+
+    def background():
+        # slow reads in their own thread: progress (souls, ranks, rule offers, Change cost) and knowledge.json
+        bst, last_k = None, 0
+        while True:
+            try:
+                bst = bst or State()
+                bg['progress'] = bst.progress()
+                if time.time() - last_k > 60:
+                    last_k = time.time(); knowledge.build(bst.u); advisor.K = advisor._load_knowledge()
+            except Exception:
+                log('background error:\n' + traceback.format_exc()); bst = None
+            time.sleep(3)
+    threading.Thread(target=background, daemon=True).start()
 
     def outlined(x, y, txt, col, size, anchor='center'):
         for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-2, -2), (2, 2), (-2, 2), (2, -2)):
@@ -138,16 +163,83 @@ def main():
         down = bool(user32.GetAsyncKeyState(VK_F8) & 0x8000)
         if down and not state['f8']:
             if user32.GetAsyncKeyState(VK_CONTROL) & 0x8000:
-                root.destroy(); return
+                log('Ctrl+F8 -> quit'); root.destroy(); return
             state['on'] = not state['on']; state['flash'] = time.time() + 1.5
+            log(f"F8 -> {'on' if state['on'] else 'off'}")
         state['f8'] = down
         root.after(30, keys)
+
+    def record(snap):
+        # keep a log of state changes so Femme's pick model can be refined later
+        key = json.dumps({k: v for k, v in snap.items()}, sort_keys=True, default=str)
+        key = key if not snap.get('glasses') else json.dumps([snap['turn'], snap['player'], snap['fam'],
+              [(g['alc'], g['selected_by']) for g in snap['glasses']], snap['hand'], snap['fam_effects']], default=str)
+        if key != state.get('last_rec'):
+            state['last_rec'] = key
+            with open(os.path.join(logdir, 'turns.jsonl'), 'a', encoding='utf-8') as f:
+                f.write(json.dumps({'t': round(time.time(), 2), **snap}, default=str) + '\n')
+
+    def track_cool_off(snap):
+        # count Cool Off uses this showdown (a 3rd use is a bad end); reset when a new showdown starts
+        rk = (snap['game_level'], snap['round'])
+        if state.get('co_round') != rk: state['co_round'], state['cool_off'] = rk, 0
+        ids = sorted(h['id'] for h in snap['hand'])
+        prev = state.get('co_prev')
+        if prev and prev[0].count(3) > ids.count(3) and snap['player']['cur'] < prev[1] and snap['player']['max'] < prev[2]:
+            state['cool_off'] += 1; log(f"Cool Off used ({state['cool_off']})")
+        state['co_prev'] = (ids, snap['player']['cur'], snap['player']['max'])
+
+    def draw_advice(rect, glasses, size):
+        W, H = rect[2], rect[3]
+        snap = st.snapshot()
+        if not snap: return
+        record(snap)
+        picking = snap['glasses'] and not any(g['selected_by'] for g in snap['glasses'])
+        key = json.dumps([snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
+                          (bg.get('progress') or {}).get('LastSuggestedFamRule'),
+                          [(g['alc'], g['mult'], g['selected_by']) for g in snap['glasses']]], default=str)
+        track_cool_off(snap)
+        if key != state.get('adv_key'):
+            state['adv_key'] = key
+            adv = advisor.advise(snap, cool_off_used=state['cool_off']) if picking else None
+            lines = advisor.summary(snap, adv)
+            prog = bg.get('progress') or {}
+            try:
+                ro = planner.rule_offer_advice(snap, prog) if prog else None
+                ch = planner.change_advice(snap, prog, adv) if adv and prog else None
+                if ch: lines.append(('> ' if ch['worth'] else '  ') + ch['text'])
+                if ro: lines.append(('> ' if ro['worth'] else '  ') + ro['text'])
+            except Exception:
+                log('planner error:\n' + traceback.format_exc())
+            if state['cool_off']: lines.append(f"  Cool Off used {state['cool_off']}x this showdown" +
+                                               (' - never a 3rd!' if state['cool_off'] >= 2 else ''))
+            state['adv'], state['lines'] = adv, lines
+        adv, lines = state['adv'], state['lines']
+        if not snap['glasses'] and not any('Rule offer' in l for l in lines): return
+        if adv and adv['best'].take is not None:
+            order = sorted(glasses, key=lambda g: g['loc'][0])
+            pos = adv['best'].take
+            if len(order) == 3 and pos < 3 and 'screen' in order[pos]:
+                x, y = order[pos]['screen']
+                outlined(x, y - size * 1.15, 'TAKE', '#00E5FF', max(10, size // 2))
+        fs = max(10, H // 64)
+        x0, y0, wrap = int(W * 0.075), int(H * 0.46), int(W * 0.23)
+        per_line = max(20, int(wrap / (fs * 0.5)))
+        rows = [max(1, -(-len(l) // per_line)) for l in lines]
+        lh = fs * 1.7
+        cv.create_rectangle(x0 - 12, y0 - 10, x0 + wrap + 14, y0 + sum(rows) * lh + 6,
+                            fill='#120812', outline='#ff3b8d', width=2)
+        y = y0
+        for l, r in zip(lines, rows):
+            col = '#00E5FF' if l.startswith('>') else ('#FF4040' if l.strip().startswith('!') else '#F0E6F0')
+            cv.create_text(x0, y, text=l, fill=col, anchor='nw', font=('Segoe UI Semibold', -fs), width=wrap)
+            y += r * lh
 
     def tick():
         try:
             h, rect = game_rect(rd.u.p.pid)
             cv.delete('all')
-            if rect and user32.GetForegroundWindow() in (h, hwnd):
+            if rect and user32.GetForegroundWindow() == h:
                 geo = f'{rect[2]}x{rect[3]}+{rect[0]}+{rect[1]}'
                 if geo != state['geo']: root.geometry(geo); state['geo'] = geo
                 tag = max(10, rect[3] // 60)
@@ -157,6 +249,7 @@ def main():
                 if not state['on']:
                     root.after(100, tick); return
                 cam, glasses = rd.snapshot()
+                if state.get('n') != len(glasses): state['n'] = len(glasses); log(f'glasses on board: {len(glasses)}')
                 size = max(12, rect[3] // 30)
                 for g in glasses:
                     w = (g['loc'][0], g['loc'][1], g['loc'][2] + LABEL_Z)
@@ -166,12 +259,18 @@ def main():
                     txt = str(g['alc']) if abs(g['mult'] - 1) < 1e-3 else f"{g['alc']}×{g['mult']:g}"
                     col = '#7CFC00' if g['alc'] <= 1 else ('#FFD700' if g['alc'] <= 5 else '#FF4040')
                     outlined(s[0], s[1], txt, col, size)
-        except Exception as e:
+                    g['screen'] = s
+                draw_advice(rect, glasses, size)
+        except Exception:
+            log('tick error:\n' + traceback.format_exc())
             cv.delete('all')
-            try: rd.u = UE(); rd.__init__()
+            try: rd.u = UE(); rd.__init__(); st.__init__()
             except Exception: pass
         root.after(100, tick)
 
+    log('overlay started')
+    root.report_callback_exception = lambda *a: log('callback error:\n' + ''.join(traceback.format_exception(*a)))
+    import atexit; atexit.register(lambda: log('overlay exited'))
     state['flash'] = time.time() + 2.0   # brief "overlay ON" tag at startup
     tick(); keys(); root.mainloop()
 

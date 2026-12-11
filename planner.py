@@ -1,0 +1,144 @@
+"""Decisions around the glass pick: whether a drink Change (reroll) is worth its cost, and whether to pay to
+change the rule Femme offers. Rule severities are estimates (marked est.); costs and the rule pool come from
+the game data (knowledge.json) and the live state."""
+import random
+import advisor, knowledge
+
+ABILITY_NAMES = {'MultiplyGlassAlcohol': 'Double/Triple', 'FamDrinkReducesAlcohol': "Demon's Decree",
+                 'OverkillOnlyFinish': 'Last Call', 'PlayerMaxDownUnlessStronger': "Femme's Blessing",
+                 'Astakila': 'Astaquila', 'HalveFamAlcoholAstequila': 'Astaquila', 'ChangeAllTricksRandom': 'Chaos Trick',
+                 'LockRandomTrickType': 'Limit', 'ReplaceRandomTrick': 'Hangover', 'BrainFog': 'Brain Fog',
+                 'SuddenDeath': 'Sudden Death', 'Armageddon': 'Armageddon', 'TrickTax': 'Trick Tax',
+                 'InfernoSeven': 'Inferno Seven'}
+
+
+def rule_abilities(k, asset):
+    d = (k.get('fam_rules') or {}).get(asset) or {}
+    out = []
+    for sd in (d.get('SkillDataMap') or {}).values():
+        for rk in (sd.get('RankDataMap') or {}).values():
+            for e in rk.get('SkillEffects') or []:
+                if isinstance(e, dict) and e.get('FamAbilityClass'):
+                    a = e['FamAbilityClass'].split(' <')[0].replace('class ', '')
+                    out.append((a.replace('BCS_FamSkillAbility_', '').replace('GA_FamSkillEffect_', '').removesuffix('_C'),
+                                e.get('EventMagnitude') or 0))
+    return out
+
+
+def rule_name(k, asset):
+    d = (k.get('fam_rules') or {}).get(asset) or {}
+    if d.get('ItemName'): return d['ItemName']
+    ab = rule_abilities(k, asset)
+    if ab and ab[0][0] == 'MultiplyGlassAlcohol': return {2: 'Double', 3: 'Triple'}.get(int(ab[0][1]), f'x{ab[0][1]:g}')
+    return ' + '.join(ABILITY_NAMES.get(a, a) for a, m in ab) or asset or '?'
+
+
+def severity(ability, mag, s):
+    """est. cost of a rule for you, in Femme-intoxication points"""
+    P, F = s['player'], s['fam']
+    p_room, f_room = P['max'] - P['cur'], F['max'] - F['cur']
+    cards = len(s.get('hand', []))
+    if ability == 'FamDrinkReducesAlcohol': return 30
+    if ability == 'OverkillOnlyFinish': return 10 + max(0, 20 - f_room)
+    if ability == 'PlayerMaxDownUnlessStronger': return 14
+    if ability in ('Astakila', 'HalveFamAlcoholAstequila'): return 4 + F['cur'] / 2
+    if ability == 'BrainFog': return 3 + 2 * cards
+    if ability == 'TrickTax': return 1 + 0.8 * cards
+    if ability in ('LockRandomTrickType', 'ChangeAllTricksRandom', 'ReplaceRandomTrick'): return 3 + 0.5 * cards
+    if ability == 'SuddenDeath': return 8 if p_room < 15 else 4
+    if ability == 'Armageddon': return 6
+    if ability == 'MultiplyGlassAlcohol':   # faster game: good when she has much more room than you, bad when you're tight
+        return (mag - 1) * (3 if p_room < 12 else 1)
+    if ability == 'InfernoSeven': return 3
+    return 4
+
+
+def coin_value(coins, cost):
+    """est. Femme-points per coin: coins buy souls (50 each) between showdowns; scarcer coins are worth more"""
+    spare = coins - cost
+    return 0.04 if spare >= 300 else 0.08 if spare >= 100 else 0.2
+
+
+def rule_offer_advice(s, prog, k=None):
+    """If Femme is offering a rule (LastSuggestedFamRule), say whether to pay to change it."""
+    k = k or knowledge.load()
+    offer = prog.get('LastSuggestedFamRule')
+    if not offer: return None
+    partner = prog.get('LastSuggestedFamRulePartner')
+    level = prog.get('CurrentGameLevel')
+    gl = next((g for g in (k.get('game_levels') or {}).values() if g.get('LevelIndex') == level), None)
+    if not gl: return None
+    pool = [(x['SkillItem'], None, x['Weight'], x['ChangeCost']) for x in gl.get('FamSkillItems') or []]
+    combos = [(x['SkillItem'], x['PartnerSkillItem'], x['Weight'], x['ChangeCost']) for x in gl.get('FamSkillCombos') or []
+              if not x.get('bRandomPair')]
+    cost = next((c for a, b, w, c in combos if a == offer and b == partner), None) if partner else \
+        next((c for a, b, w, c in pool if a == offer), None)
+    if cost is None: return None
+    mult = 1.0
+    for v in (k.get('main_rule') or {}).values():
+        if v.get('_name') == 'DA_MainGameRule' and s.get('hard'): mult = v['HardModifiers']['FamRuleChangeCostMultiplier']
+    cost = cost * mult * (s.get('coin_use_mult') or 1)
+
+    active = {a for a, m in s.get('fam_effects', [])}
+    if all(a in active for a, m in rule_abilities(k, offer) + (rule_abilities(k, partner) if partner else [])):
+        return None   # already accepted and running
+
+    def sev(asset):
+        return sum(severity(a, m, s) for a, m in rule_abilities(k, asset))
+    cur = sev(offer) + (sev(partner) if partner else 0)
+    others = [(a, w) for a, b, w, c in pool if a not in (offer, partner)]
+    tw = sum(w for a, w in others) or 1
+    exp = sum(w * sev(a) for a, w in others) / tw
+    gain = cur - exp
+    name = rule_name(k, offer) + (' + ' + rule_name(k, partner) if partner else '')
+    coins = s.get('coins', 0)
+    worth = coins >= cost and gain > cost * coin_value(coins, cost)
+    return dict(name=name, cost=cost, worth=worth, gain=gain,
+                text=f"Rule offer: {name} -> {'CHANGE it' if worth else 'keep it'} (change costs {cost:g}, est.)")
+
+
+# ---------- drink Change ----------
+def random_board(prog, k, rng, abv_mult=1):
+    drinks = k.get('drinks') or {}
+    unlocked = [d for d in drinks.values() if f"DA_Drink_{d.get('DrinkID', 0):04d}" in (prog.get('UnlockedDrinks') or [])
+                and not d.get('bDrawOnlyByTransform')]
+    weak = [d for d in unlocked if d['Alcohol'] <= 1] or [{'DrinkID': 10, 'Alcohol': 1}]
+    strong = [d for d in unlocked if d['Alcohol'] > 1] or [{'DrinkID': 20, 'Alcohol': 5}]
+    pats = []
+    for v in (k.get('main_rule') or {}).values():
+        if v.get('DrinkDeckPatterns'): pats = v['DrinkDeckPatterns']
+    pats = pats or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45}]
+    p = rng.choices(pats, weights=[x['Weight'] for x in pats])[0]
+
+    def pick(pool):   # est.: base drink at least ~60%, specials share the rest
+        base = [d for d in pool if not d.get('bIsSpecial')]
+        spec = [d for d in pool if d.get('bIsSpecial')]
+        if spec and (not base or rng.random() < min(0.4, 0.1 * len(spec))): return rng.choice(spec)
+        return rng.choice(base or pool)
+    ds = [pick(strong) for _ in range(p['StrongDrinkCount'])] + [pick(weak) for _ in range(p['WeakDrinkCount'])]
+    rng.shuffle(ds)
+    return [dict(alc=d['Alcohol'] * abv_mult, mult=1.0, drink_id=d['DrinkID'], loc=(x, 0, 0), selected_by=None,
+                 ignore_glass_effects=d.get('bIgnorePerGlassAlcoholEffects', False)) for d, x in zip(ds, (-26, 0, 26))]
+
+
+def change_advice(s, prog, adv, k=None, samples=60):
+    """Compare this board's best line with the expected best line after a Change, minus its cost."""
+    k = k or knowledge.load()
+    rr = prog.get('Reroll') or {}
+    cost = rr.get('cost') or 0
+    coins = s.get('coins', 0)
+    if cost > coins or not adv: return None
+    rng = random.Random(hash((s['turn'], s['player']['cur'], s['fam']['cur'])))
+    mult = adv['ctx'].abv_mult
+    tot = 0.0
+    for _ in range(samples):
+        s2 = dict(s, glasses=random_board(prog, k, rng, mult))
+        a2 = advisor.advise(s2)
+        tot += a2['best'].score if a2 else 0
+    exp = tot / samples
+    gain = exp - adv['best'].score
+    price = cost * coin_value(coins, cost)
+    worth = gain > price + 1.0
+    what = 'free' if not cost else f'{cost} coins'
+    return dict(worth=worth, gain=gain, cost=cost,
+                text=f"Change drinks ({what}): {'YES' if worth else 'no'} - est. {gain:+.1f} vs this board")
