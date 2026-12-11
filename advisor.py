@@ -277,6 +277,7 @@ def value(ctx, outs, cards=(), gain=()):
             v = 200 + (fc - ctx.fam_needed())   # overkill margin is a small bonus (coins)
             if g == 'overkill' and fc - ctx.F['max'] < OVERKILL_MARGIN: v = 90      # a plain win doesn't advance the route
             if g == 'kiss' and not (ctx.kiss_used or 9 in cards): v = 120            # no Goddess Fragment from this win
+            if g == 'kiss_finish' and 9 not in cards: v = 80   # a win, but no Goddess Fragment: Level 3 not done
             if g in ('lose', 'lose_overkill'): v = -100
         elif lost and fc >= ctx.F['max']:
             v = -60   # both bust in the same turn: the game calls it a draw (GA_MainGameState_BustBoth -> CS_Battle_Draw)
@@ -383,11 +384,37 @@ def _fresh(names):
         _MTIMES[m] = t
 
 
+def default_goal(s):
+    """what the showdown is for when no ending route is picked. Level 3 needs the Goddess Fragment to advance
+    (DA_GameLevel_03.AdvanceCondition), and the game grants it when Femme is defeated BY Pukey Kiss
+    (DA_KeyItem_GoddessFragment.GrantOnFamDefeatedBy = Pukey Kiss): then only a win whose finishing turn
+    uses Pukey Kiss moves you on."""
+    if s.get('goal'): return s['goal']
+    pr = getattr(sys.modules.get('state'), 'LAST_PROGRESS', None) or {}
+    k = K or {}
+    lvl = pr.get('CurrentGameLevel') or s.get('game_level')
+    owned = set(pr.get('OwnedKeyItemIDs') or [])
+    for g in (k.get('game_levels') or {}).values():
+        if g.get('LevelIndex') != lvl: continue
+        ac = g.get('AdvanceCondition') or {}
+        if not ac.get('bEnabled'): return None
+        for item in ac.get('RequiredKeyItems') or []:
+            ki = (k.get('key_items') or {}).get(str(item).split(' ')[0]) or {}
+            if ki.get('KeyItemID') in owned: continue
+            if 'SkillItemV2_0009' in str(ki.get('GrantOnFamDefeatedBy')): return 'kiss_finish'
+    return None
+
+
+GOAL_TEXT = {'kiss_finish': 'Goal: finish Femme in a turn where you play Pukey Kiss (Goddess Fragment - Level 3 needs it)'}
+
+
 PLAYOUTS = True   # judge the top moves by whole simulated showdowns (search.py)
 
 
 def advise(s, cool_off_used=0, extra_req=0, depth=2):
     """the turn's best line. depth 2 (the live advice) re-ranks the top lines by playing whole showdowns forward"""
+    g = default_goal(s)
+    if g != s.get('goal'): s = dict(s, goal=g)
     if depth >= 2 and PLAYOUTS and not extra_req:
         try:
             _fresh(('game', 'search', 'sim'))
@@ -653,6 +680,8 @@ def summary(s, adv):
     P, F = s['player'], s['fam']
     ctx = adv['ctx'] if adv else Ctx(s)
     lines = [f"You {P['cur']}/{P['max']}   Femme {F['cur']}/{F['max']} (needs {ctx.fam_needed() - F['cur']})"]
+    g = default_goal(s)
+    if g in GOAL_TEXT: lines.append(GOAL_TEXT[g])
     rules = rule_list(s.get('fam_effects', []))
     if rules: lines.append('Rules: ' + ', '.join(rules))
     buffs = [f"{'Liver' if b['value'] < 0 else 'Buzz'} {b['value']:+d}" for b in P.get('buffs', [])

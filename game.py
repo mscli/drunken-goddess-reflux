@@ -49,6 +49,7 @@ class Game:
         self.cool_off_used = s.get('cool_off_used', 0)
         self.coins0 = s.get('coins', 0)
         self.turns = 0
+        self.kiss_win = False
 
     # ---------- the board ----------
     def new_board(self):
@@ -87,7 +88,9 @@ class Game:
         _, pc, pm, fc, won, lost = out
         self.turns += 1
         if won and lost: return 'draw'
-        if won: return 'win'
+        if won:
+            self.kiss_win = 9 in line.cards   # Femme defeated by Pukey Kiss: the Goddess Fragment
+            return 'win'
         if lost: return 'draw' if fc >= s['fam']['max'] else 'loss'
         # Cool Off's max loss is permanent for the run; Femme's Blessing lowers max only for this showdown
         ctx0 = advisor.Ctx(s)

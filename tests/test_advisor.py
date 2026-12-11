@@ -101,6 +101,15 @@ class Regressions(unittest.TestCase):
         s['trick_restriction'] = {}
         self.assertTrue(any(9 in l.cards for l in advisor.advise(s, depth=1)['all']))
 
+    def test_fragment_needs_a_kiss_finish(self):
+        # Level 3 needs the Goddess Fragment, granted when Femme is defeated by Pukey Kiss: a plain win is not enough
+        s = snap((7, 10), (74, 78), [5, 5, 1], [(9, 1, -4)]); s['req_soul'] = 0
+        # a plain win (take the 1, she drinks a 5) is worth less than the Kiss finish
+        plain = next(l for l in advisor.advise(dict(s, goal='kiss_finish'), depth=1)['all'] if 9 not in l.cards and l.p_win == 1.0)
+        self.assertLess(plain.score, advisor.advise(dict(s, goal='kiss_finish'), depth=1)['best'].score)
+        b = advisor.advise(dict(s, goal='kiss_finish'), depth=1)['best']
+        self.assertIn(9, b.cards); self.assertEqual(b.p_win, 1.0)
+
     def test_soul_offset_skips_pukey_kiss(self):
         # seen in game: max 10, Blessed Soul -3 active, Kiss still needed 6 - at 3/10 it is not playable
         s = snap((3, 10), (73, 78), [5, 9, 5], [(9, 1, -4)]); s['req_soul'] = -3
