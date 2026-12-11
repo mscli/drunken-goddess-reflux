@@ -1,6 +1,6 @@
-# Drunken Goddess Reflux: glass value overlay
+# Drunken Goddess Reflux: glass values and play advisor
 
-A small overlay for **Drunken Goddess Reflux** (PUKEY GODDESS SHOT TRICK, Steam). During a showdown it shows each glass's real ABV right above its "?" mark.
+An overlay for **Drunken Goddess Reflux** (PUKEY GODDESS SHOT TRICK, Steam). During a showdown it shows each glass's real ABV above its "?" mark, and a panel with the best play for the turn. Between showdowns it rates the souls on offer.
 
 ![colours](https://img.shields.io/badge/≤1-weak-7CFC00) ![colours](https://img.shields.io/badge/2–5-medium-FFD700) ![colours](https://img.shields.io/badge/>5-strong-FF4040)
 
@@ -21,22 +21,41 @@ It only **reads** the game's memory and never writes to it or changes any game f
 
 | Key | Action |
 | --- | --- |
-| `F8` | Show/hide the numbers (a small ON/OFF tag flashes top-left) |
+| `F8` | Show/hide the overlay |
+| `F9` | Show/hide the advice panel |
+| `F10` | Pick an ending to play for (cycles; endings you haven't seen show only their type) |
 | `Ctrl+F8` | Quit the overlay |
+
+## The advice panel
+
+- **Your turn:** the cards to play, in order, and the glass to take (also marked `TAKE` on the glass). It looks two turns ahead.
+- **Change drinks / rule offers:** whether a Change or paying to change Femme's rule is worth the coins.
+- **Not usable now:** cards blocked by their requirement, Brain Fog, Trick Tax, etc.
+- **Between showdowns:** take or skip the soul on offer, and the best souls to look for.
+- **Model check:** after each turn the tool compares the real result with its prediction (`logs/verify.jsonl` lists any mismatch).
+
+Lines marked `est.` rely on a guess (for example a coin flip); everything else comes from the game's data and code.
 
 The overlay is click-through and only draws while the game window is in focus.
 
-**Numbers:** each number is the drink's base ABV (Water −3, Hellmouth 1, Hellquila 5, Hellspirytus 9, …). A glass with its own multiplier, such as Demon's Blessing, shows as `5×2`. Femme's *Double* and *Triple* rules still multiply on top of what's shown.
+**Numbers:** each number is the glass's ABV (Water −3, Hellmouth 1, Hellquila 5, Hellspirytus 9, …), with Femme's *Double*/*Triple* already applied. A glass with its own multiplier, such as Demon's Blessing, shows as `5×2`.
 
 ## How it works
 
 - `mem.py`: minimal `ReadProcessMemory` wrapper.
 - `ue.py`: walks Unreal Engine 5's name pool and object array, and reads class reflection data to find property offsets by name.
-- `overlay.py`: finds `BCS_MainGameSubsystem → GlassPlacementHandler → GlassesOnBoard`, reads each glass's `DrinkData.Alcohol`, projects the glass position through the player camera, and draws the numbers in a transparent, click-through Tk window.
+- `reflect.py`, `state.py`: read any reflected game value (maps, text, enums); `state.py` builds the live state.
+- `knowledge.py`: dumps the game data (cards, drinks, rules, souls, LEVELs) to `knowledge.json`, filled in as you play.
+- `advisor.py`: the turn solver. Femme's glass pick is reimplemented from the game's own code.
+- `planner.py`, `souls.py`, `routes.py`: Change and rule-offer advice, souls, ending checklists (`routes.py` contains spoilers).
+- `verify.py`: checks each real turn against the model.
+- `overlay.py`: draws it all in a transparent, click-through Tk window.
+
+Tests: `python -m unittest discover -s tests` (no game needed).
 
 ## After a game update
 
-The two global addresses at the top of `ue.py` (`NAMEPOOL_BLOCKS`, `OBJOBJECTS`) are specific to the game build. They were found on the December 2026 launch build. If an update breaks the overlay, those two values need to be found again. Everything else is looked up by name at runtime.
+The two addresses at the top of `ue.py` are only hints for the December 2026 build; if they don't match, the overlay finds them again by scanning. Everything else is looked up by name at runtime.
 
 ## Disclaimer
 

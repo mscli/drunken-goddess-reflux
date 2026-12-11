@@ -250,7 +250,6 @@ class State:
         return dict(assign=V(souls, 'BCS_SoulSubsystem', 'SearchAssignments', 1) if souls else None, interacting=cur,
                     won=V(ss, 'BCS_SearchModeSubsystem', 'bIsWon'), left=V(ss, 'BCS_SearchModeSubsystem', 'CurrentCanSearchCount'),
                     max=V(ss, 'BCS_SearchModeSubsystem', 'MaxSearchCount'), spots=spots)
-        return out
 
 
 if __name__ == '__main__':
