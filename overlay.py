@@ -261,7 +261,7 @@ def main():
         key = json.dumps([snap.get('rule_offer_open'), snap.get('deck'), snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
                           (bg.get('progress') or {}).get('LastSuggestedFamRule'), state['target'],
                           json.dumps((bg.get('progress') or {}).get('Search'), default=str),
-                          [(g['alc'], g['mult'], g['selected_by']) for g in snap['glasses']]], default=str)
+                          [(g['alc'], g['mult'], g['selected_by'], g.get('loc') and round(g['loc'][0])) for g in snap['glasses']]], default=str)
         track_cool_off(snap)
         if snap.get('rule_offer_open') != state.get('offer_open'):
             state['offer_open'] = snap.get('rule_offer_open')

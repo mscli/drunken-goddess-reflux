@@ -23,6 +23,22 @@ def card(cid, ranks=None):
     return e
 
 
+def rule_ok(asset, prog, s):
+    """Femme can offer this rule now: enabled, required drinks / unlocked specials met, and she is at or above its
+    RequiredFamAlcoholPercent (the game's eligibility check, 4dcdde0)"""
+    k = _k()
+    d = (k.get('fam_rules') or {}).get(asset)
+    if not d: return True   # not in the dump: assume offerable
+    if not d.get('bIsEnabled', True): return False
+    unl = set((prog or {}).get('UnlockedDrinks') or [])
+    if any(str(x).split(' ')[0] not in unl for x in d.get('RequiredUnlockedDrinks') or []): return False
+    drinks = {f"DA_Drink_{x.get('DrinkID', 0):04d}": x for x in (k.get('drinks') or {}).values()}
+    if sum(1 for x in unl if drinks.get(x, {}).get('bIsSpecial')) < (d.get('RequiredUnlockedSpecialDrinkCount') or 0): return False
+    pct = d.get('RequiredFamAlcoholPercent') or 0
+    fc, fm = s['fam']['cur'], s['fam']['max']
+    return not pct or (fm > 0 and fc * 100 >= pct * fm)
+
+
 def normalize(s):
     """fills hand entries from the game data where an old log lacks fields (rank_req, req_relative, ...)"""
     hand = [{**(card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in s['hand']]
@@ -162,17 +178,30 @@ class Game:
         return self.rng.choices((1, 2, 3), weights=ws)[0]
 
     def random_rule(self):
-        """one of the level's rules (or rule pairs), by the game's weights"""
+        """Femme's rule offer, as the game's SelectRandomFamSkillItem picks it (read from its code):
+        - a rule is eligible if enabled, its required drinks / number of unlocked specials are met, and Femme is
+          at or above its RequiredFamAlcoholPercent (Astaquila: drink 120 - unlocked with the Goddess Fragment - and 50%)
+        - a pair is offered with chance FamSkillComboBaseChance x her cur/max (pairs come late in a showdown)
+        - weights x WeightScaling: 0 = 1, 1 = her cur/max, 2 = a boost once she is at half her max (x2 est.)"""
         k = _k()
         level = self.prog.get('CurrentGameLevel') or self.s.get('game_level')
         gl = next((g for g in (k.get('game_levels') or {}).values() if g.get('LevelIndex') == level), None)
         if not gl: return []
         import planner
-        pool = [((x['SkillItem'],), x['Weight']) for x in gl.get('FamSkillItems') or []]
-        combos = [((x['SkillItem'], x['PartnerSkillItem']), x['Weight']) for x in gl.get('FamSkillCombos') or []
-                  if not x.get('bRandomPair')]
-        cc = gl.get('FamSkillComboBaseChance') or 0
+        fc, fm = self.s['fam']['cur'], self.s['fam']['max']
+        ratio = min(max(fc / fm, 0.0), 1.0) if fm > 0 else 0.0
+        ok = lambda a: rule_ok(a, self.prog, self.s)
+
+        def scale(mode):
+            return 1.0 if not mode else ratio if mode == 1 else (2.0 if fm > 0 and 2 * fc >= fm else 1.0)
+        pool = [((x['SkillItem'],), x['Weight'] * scale(x.get('WeightScaling'))) for x in gl.get('FamSkillItems') or []
+                if ok(x['SkillItem'])]
+        combos = [((x['SkillItem'], x['PartnerSkillItem']), x['Weight'] * scale(x.get('WeightScaling')))
+                  for x in gl.get('FamSkillCombos') or [] if not x.get('bRandomPair') and ok(x['SkillItem']) and ok(x['PartnerSkillItem'])]
+        pool = [(a, w) for a, w in pool if w > 0]; combos = [(a, w) for a, w in combos if w > 0]
+        cc = min(max(gl.get('FamSkillComboBaseChance') or 0, 0.0), 1.0) * ratio
         src = combos if combos and self.rng.random() < cc else pool
+        if not src: return []
         assets = self.rng.choices([a for a, w in src], weights=[w for a, w in src])[0]
         return [x for a in assets for x in planner.rule_abilities(k, a)]
 

@@ -98,7 +98,8 @@ def rule_offer_advice(s, prog, k=None):
     # judged by whole simulated showdowns: the next turn under her rule vs under a random other rule (a rule
     # lasts one turn), the rest played out to the end (search.py)
     import search
-    others = [(rule_abilities(k, a), w) for a, b, w, c in pool if a not in (offer, partner)]
+    import game
+    others = [(rule_abilities(k, a), w) for a, b, w, c in pool if a not in (offer, partner) and game.rule_ok(a, prog, s)]
     others = [(ab, w) for ab, w in others if ab]
     offer_ab = rule_abilities(k, offer) + (rule_abilities(k, partner) if partner else [])
     gain, w_keep, w_swap = search.rule_swap_gain(s, prog, offer_ab, others) if others else (0.0, 0, 0)

@@ -204,6 +204,12 @@ class State:
                 opened=bool(flags[0] & 1), known_player=bool(flags[1] & 1), known_fam=bool(flags[2] & 1),
                 loc=struct.unpack('<ddd', p.read(rc + O('SceneComponent', 'RelativeLocation'), 24)) if rc else None))
         s['glasses'] = glasses
+        # glasses are shuffled after Lock In; position advice is only right once all three sit in their final spots
+        # (x = -26 / 0 / 26, y ~ -140). Mid-shuffle positions once made the panel say 'take LEFT' over the wrong glass.
+        xs = sorted(round(g['loc'][0]) for g in glasses if g.get('loc'))
+        s['board_settled'] = not glasses or (len(set(xs)) == len(xs) and all(x in (-26, 0, 26) for x in xs)
+                                              and all(g['loc'][1] < -100 for g in glasses if g.get('loc')))
+        s['player']['board_settled'] = s['board_settled']   # part of the overlay's redraw key, so advice updates when they land
         # cards whose effect resolved in THIS showdown (MainGameSubsystem+0x2e0, cleared at every showdown start incl.
         # a retry); a win with Pukey Kiss (9) in it grants the Goddess Fragment (KeyItemSpitOnWin, game code)
         d, n = p.u64(sub + 0x2e0), p.i32(sub + 0x2e8)

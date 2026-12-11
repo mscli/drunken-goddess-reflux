@@ -430,6 +430,7 @@ def advise(s, cool_off_used=0, extra_req=0, depth=2):
     """the turn's best line. depth 2 (the live advice) re-ranks the top lines by playing whole showdowns forward"""
     g = default_goal(s)
     if g != s.get('goal'): s = dict(s, goal=g)
+    if s.get('board_settled') is False: return None   # glasses still being shuffled: positions not final yet
     if depth >= 2 and PLAYOUTS and not extra_req:
         try:
             _fresh(('game', 'search', 'sim'))
@@ -695,6 +696,7 @@ def summary(s, adv):
     P, F = s['player'], s['fam']
     ctx = adv['ctx'] if adv else Ctx(s)
     lines = [f"You {P['cur']}/{P['max']}   Femme {F['cur']}/{F['max']} (needs {ctx.fam_needed() - F['cur']})"]
+    if s.get('board_settled') is False and s.get('glasses'): lines.append('  wait - glasses still being shuffled')
     g = default_goal(s)
     if g in GOAL_TEXT: lines.append(GOAL_TEXT[g] + ('  [Kiss done this showdown]' if s.get('kiss_done') else ''))
     rules = rule_list(s.get('fam_effects', []))

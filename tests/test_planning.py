@@ -33,7 +33,7 @@ class RuleOffers(unittest.TestCase):
         s = snap((4, 24), (30, 72), [1, 1, 1], [(2, 1, 2), (3, 1, 2), (4, 1, 10), (5, 1, 10)]); s['coins'] = 999
         s['offer'] = ('DA_FamSkillItem_0013', None)
         self.assertTrue(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
-        s['offer'] = ('DA_FamSkillItem_0019', None)
+        s['offer'] = ('DA_FamSkillItem_0019', None); s['coins'] = 250   # Trick Tax: not worth 200 of your last coins
         self.assertFalse(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
 
     def test_pair_offer_in_either_order(self):
