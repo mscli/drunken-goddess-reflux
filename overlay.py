@@ -288,8 +288,6 @@ def main():
                         # only on Femme's change-the-rule screen (that screen has no glasses on the table)
                         offer_up = snap.get('rule_offer_open') and not snap['glasses']
                         ro = planner.rule_offer_advice(snap, prog) if prog and offer_up else None
-                        ch = planner.change_advice(snap, prog, adv) if adv and prog else None
-                        if ch: lines.append(('> ' if ch['worth'] else '  ') + ch['text'])
                         if ro: state['offer_line'] = ('> ' if ro['worth'] else '  ') + ro['text']
                         else: state['offer_line'] = None
                     except Exception:

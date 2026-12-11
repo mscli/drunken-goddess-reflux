@@ -121,28 +121,79 @@ def random_board(prog, k, rng, abv_mult=1):
                  ignore_glass_effects=d.get('bIgnorePerGlassAlcoholEffects', False)) for d, x in zip(ds, (-26, 0, 26))]
 
 
-def change_advice(s, prog, adv, k=None, samples=60):
-    """Compare this board's best line with the expected best line after a Change, minus its cost."""
+def challenge_bonus(s, board, abv_mult=1):
+    """Coins the shelf set pays (the game's Challenge Bonus panel): floor((sum of ABV + 5 per house special)
+    x type bonus) x coin multiplier. Type bonus is x2 for three strong drinks, x1.5 for mixed sets (seen in game);
+    three weak is est. x2. Matches every bonus seen so far (39, 25, 192, 300)."""
+    import math
+    strong = sum(1 for g in board if g['alc'] / (abv_mult or 1) > 1)
+    special = sum(1 for g in board if g.get('drink_id', 0) not in (0, 10, 20, 30, 40))
+    typ = 2.0 if strong in (0, 3) else 1.5
+    eff = dict((c, m) for c, m in s.get('fam_effects', []))
+    cm = eff.get('MultiplyCostCoin') or s.get('coin_gain_mult') or 1
+    return math.floor((sum(g['alc'] for g in board) + 5 * special) * typ) * cm
+
+
+def board_odds(s, prog, k, abv_mult=1):
+    """[(probability, board)] for a fresh set of three drinks: deck pattern (game data) x drink pools from your
+    unlocked drinks. Specials share about 10% per kind (est., capped at 40%)."""
+    import itertools
+    drinks = k.get('drinks') or {}
+    unlocked = [d for d in drinks.values() if f"DA_Drink_{d.get('DrinkID', 0):04d}" in (prog.get('UnlockedDrinks') or [])
+                and not d.get('bDrawOnlyByTransform')]
+    allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols') or []
+    if allowed: unlocked = [d for d in unlocked if d['Alcohol'] in allowed] or unlocked
+
+    def pool(strong):
+        ds = [d for d in unlocked if (d['Alcohol'] > 1) == strong] or [{'DrinkID': 20 if strong else 10, 'Alcohol': 5 if strong else 1}]
+        base = [d for d in ds if not d.get('bIsSpecial')]
+        spec = [d for d in ds if d.get('bIsSpecial')]
+        ps = min(0.4, 0.1 * len(spec)) if base else 1.0
+        out = [(ps / len(spec), d) for d in spec] if spec else []
+        out += [((1 - ps if spec else 1.0) / len(base), d) for d in base] if base else []
+        return out
+    pats = []
+    for v in (k.get('main_rule') or {}).values():
+        if v.get('DrinkDeckPatterns'): pats = v['DrinkDeckPatterns']
+    pats = pats or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
+                    {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
+    tw = sum(p['Weight'] for p in pats)
+    acc = {}
+    for p in pats:
+        slots = [pool(True)] * p['StrongDrinkCount'] + [pool(False)] * p['WeakDrinkCount']
+        for combo in itertools.product(*slots):
+            pr = p['Weight'] / tw
+            for q, d in combo: pr *= q
+            key = tuple(sorted((d['DrinkID'], d['Alcohol']) for q, d in combo))
+            acc[key] = acc.get(key, 0) + pr
+    out = []
+    for key, pr in acc.items():
+        out.append((pr, [dict(alc=a * abv_mult, mult=1.0, drink_id=i, loc=(x, 0, 0), selected_by=None, opened=False,
+                              placed_by=None, ignore_glass_effects=(a < 0)) for (i, a), x in zip(key, (-26, 0, 26))]))
+    return out
+
+
+def change_advice(s, prog, adv, k=None):
+    """Compare this set's best play (plus its Challenge Bonus coins) with the expected best play of a fresh set,
+    minus the Change cost. Exact over every possible set (weighted), not a sample."""
     k = k or knowledge.load()
     rr = prog.get('Reroll') or {}
     cost = rr.get('cost') or 0
     coins = s.get('coins', 0)
     if cost > coins or not adv: return None
-    rng = random.Random(hash((s['turn'], s['player']['cur'], s['fam']['cur'])))
     mult = adv['ctx'].abv_mult
+    cv = coin_value(coins, cost)
     tot = 0.0
-    for _ in range(samples):
-        s2 = dict(s, glasses=random_board(prog, k, rng, mult))
-        a2 = advisor.advise(s2, depth=1)
-        tot += a2['best'].score if a2 else 0
-    exp = tot / samples
+    for pr, board in board_odds(s, prog, k, mult):
+        a2 = advisor.advise(dict(s, glasses=board), depth=1)
+        tot += pr * ((a2['best'].score if a2 else 0) + cv * challenge_bonus(s, board, mult))
     here = advisor.advise(s, depth=1)
-    gain = exp - (here['best'].score if here else 0)
-    price = cost * coin_value(coins, cost)
-    worth = gain > price + 1.0
+    now = (here['best'].score if here else 0) + cv * challenge_bonus(s, s['glasses'], mult)
+    gain = tot - now
+    worth = gain > cost * cv + 1.0
     what = 'free' if not cost else f'{cost} coins'
-    return dict(worth=worth, gain=gain, cost=cost,
-                text=f"Change drinks ({what}): {'YES' if worth else 'no'} - est. {gain:+.1f} vs this board")
+    return dict(worth=worth, gain=gain, cost=cost, bonus=challenge_bonus(s, s['glasses'], mult),
+                text=f"Change drinks ({what}): {'YES' if worth else 'no'} - est. {gain:+.1f} vs this set")
 
 
 def shelf_advice(snap, prog):
@@ -167,4 +218,5 @@ def shelf_advice(snap, prog):
         return [f'! every option with {vals} busts you', f'> Change ({cost})' if ch and ch['worth'] else '  no affordable Change']
     if ch and ch['worth']:
         return [f'> Change ({cost})', f"  a new set is better (est. {ch['gain']:+.1f})"]
-    return [f'> Lock In ({vals}){plan}']
+    bonus = f" (+{ch['bonus']:g} coins)" if ch and ch.get('bonus') else ''
+    return [f'> Lock In ({vals}){plan}{bonus}']
