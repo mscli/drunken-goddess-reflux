@@ -366,6 +366,21 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
     return lines
 
 
+_MTIMES = {}
+
+
+def _fresh(names):
+    """the overlay only hot-reloads the modules it knew at start; re-import the planner's modules when their file
+    changed (a fix to search.py once never reached the running overlay)"""
+    import os
+    d = os.path.dirname(os.path.abspath(__file__))
+    for m in names:
+        try: t = os.path.getmtime(os.path.join(d, m + '.py'))
+        except OSError: continue
+        if _MTIMES.get(m) not in (None, t): sys.modules.pop(m, None)
+        _MTIMES[m] = t
+
+
 PLAYOUTS = True   # judge the top moves by whole simulated showdowns (search.py)
 
 
@@ -373,6 +388,7 @@ def advise(s, cool_off_used=0, extra_req=0, depth=2):
     """the turn's best line. depth 2 (the live advice) re-ranks the top lines by playing whole showdowns forward"""
     if depth >= 2 and PLAYOUTS and not extra_req:
         try:
+            _fresh(('game', 'search', 'sim'))
             import search, state
             prog = getattr(state, 'LAST_PROGRESS', None) or {}
             a, res = search.best_move(s, prog, cool_off_used=cool_off_used)
