@@ -236,6 +236,22 @@ def main():
             with open(os.path.join(logdir, 'search.jsonl'), 'a', encoding='utf-8') as f:
                 f.write(json.dumps({'t': round(time.time(), 2), **se}, default=str) + chr(10))
 
+    def shelf_lines(snap, prog):
+        # the glasses get shuffled after Lock In, so only the Change / Lock In decision is useful here
+        board = [dict(d, mult=1.0, loc=(x, 0, 0), selected_by=None, opened=False, placed_by=None)
+                 for d, x in zip(snap['deck'], (-26, 0, 26))]
+        s2 = dict(snap, glasses=board)
+        adv = advisor.advise(s2, depth=1)
+        vals = ' / '.join(str(d['alc']) for d in snap['deck'])
+        ch = planner.change_advice(s2, prog, adv)
+        if not ch:
+            return [f'> Lock In ({vals})']
+        cost = 'free' if not ch['cost'] else f"{ch['cost']} coins"
+        if adv and adv['best'].p_bust > 0.5:
+            return [f'! every glass here ({vals}) busts you', f'> Change ({cost})' if ch['worth'] else '  no affordable Change']
+        return [f"> Change ({cost})" if ch['worth'] else f'> Lock In ({vals})',
+                f"  est. {ch['gain']:+.1f} for a new set" if ch['worth'] else f"  a new set is not better (est. {ch['gain']:+.1f})"]
+
     def bar_lines(prog, tgt, co):
         log_search(prog)
         # between showdowns: the soul on offer, the best souls to look for, and the route checklist
@@ -263,7 +279,7 @@ def main():
         try: checker.feed(snap)
         except Exception: log('verify error:' + chr(10) + traceback.format_exc())
         picking = snap['glasses'] and not any(g['selected_by'] for g in snap['glasses'])
-        key = json.dumps([snap.get('rule_offer_open'), snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
+        key = json.dumps([snap.get('rule_offer_open'), snap.get('deck'), snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
                           (bg.get('progress') or {}).get('LastSuggestedFamRule'), state['target'],
                           json.dumps((bg.get('progress') or {}).get('Search'), default=str),
                           [(g['alc'], g['mult'], g['selected_by']) for g in snap['glasses']]], default=str)
@@ -299,7 +315,9 @@ def main():
                         log('planner error:\n' + traceback.format_exc())
                     if co: lines.append(f"  Cool Off used {co}x this showdown" + (' - never a 3rd!' if co >= 2 else ''))
                     lines += routes.warnings(prog, tgt, co)
-                    if not snap['glasses']:   # between turns/showdowns: souls on offer and the route
+                    if snap.get('deck') and len(snap['deck']) == 3:   # shelf before Lock In: Change or Lock In
+                        lines = lines[:1] + shelf_lines(snap, prog)
+                    elif not snap['glasses']:   # between turns/showdowns: souls on offer and the route
                         lines = routes.warnings(prog, tgt, co) + bar_lines(prog, tgt, co)
                     elif tgt:
                         lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")

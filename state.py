@@ -184,6 +184,14 @@ class State:
                 opened=bool(flags[0] & 1), known_player=bool(flags[1] & 1), known_fam=bool(flags[2] & 1),
                 loc=struct.unpack('<ddd', p.read(rc + O('SceneComponent', 'RelativeLocation'), 24)) if rc else None))
         s['glasses'] = glasses
+        # before Lock In the three drinks sit on the shelf (DrinkDeck); Change/Lock In is decided here
+        s['placing'] = not glasses and self.ability_active('GA_MainGameState_PlayDrinkToBoard_C')
+        s['deck'] = []
+        if s['placing']:
+            for d in self.tarray(M('DrinkDeck')):
+                D = lambda k: d + O('BCS_DrinkDataAsset', k)
+                s['deck'].append(dict(drink_id=p.i32(D('DrinkID')), alc=p.i32(D('Alcohol')),
+                                      ignore_glass_effects=self.flag(D('bIgnorePerGlassAlcoholEffects'))))
         return s
 
     def live(self, cls_name):
