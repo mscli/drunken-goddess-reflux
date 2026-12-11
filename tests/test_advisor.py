@@ -25,7 +25,7 @@ class Advisor(unittest.TestCase):
         self.assertIn('Double-Fist', b.steps[-1]); self.assertEqual(b.p_win, 1.0)
 
     def test_blessing_on_her_glass(self):
-        b = self.best(snap((12, 24), (40, 72), [1, 1, 5], [(4, 1, 10)]))
+        b = self.best(snap((12, 24), (63, 72), [1, 1, 5], [(4, 1, 10)]))
         self.assertIn("Demon's Blessing on RIGHT", b.steps[0])
 
     def test_cool_off_when_in_danger(self):
@@ -37,6 +37,36 @@ class Advisor(unittest.TestCase):
 
     def test_never_busts_when_safe_line_exists(self):
         self.assertEqual(self.best(snap((20, 24), (30, 72), [1, 5, 9])).p_bust, 0)
+
+
+
+
+class FemmePick(unittest.TestCase):
+    def board(self, alcs, opened=False):
+        return [dict(alc=a, abv=a, pos=i, drink_id=10, placed_by=None, opened=opened) for i, a in enumerate(alcs)]
+
+    def dist(self, picks):
+        out = {}
+        for p, g in picks: out[g['pos']] = out.get(g['pos'], 0) + p
+        return out
+
+    def ctx(self, s, opened):
+        c = advisor.Ctx(s); c.opened = opened; return c
+
+    def test_random_when_nothing_revealed(self):
+        s = snap((10, 24), (30, 72), [1, 5, 5]); b = self.board([1, 5, 5])
+        probs = [p for p, g in advisor.fam_pick(self.ctx(s, False), b, [b[0]])]
+        self.assertEqual(probs, [0.5, 0.5])
+
+    def test_weak_centre_after_check(self):
+        s = snap((10, 24), (30, 72), [5, 1, 5]); b = self.board([5, 1, 5])
+        got = self.dist(advisor.fam_pick(self.ctx(s, True), b, [b[0]]))
+        self.assertAlmostEqual(got[1], 0.75)   # 50% straight away, then a coin flip
+
+    def test_centre_when_near_her_limit_after_check(self):
+        s = snap((10, 24), (70, 72), [5, 1, 5]); b = self.board([5, 1, 5])
+        got = self.dist(advisor.fam_pick(self.ctx(s, True), b, [b[0]]))
+        self.assertAlmostEqual(got[1], 1.0)
 
 
 if __name__ == '__main__':
