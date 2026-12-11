@@ -105,6 +105,12 @@ class Regressions(unittest.TestCase):
         for l in [a['best']] + a['alts']:
             self.assertFalse(any('-> Hellspirytus (coin flip)' in st or '-> Water (coin flip)' in st for st in l.steps), l.steps)
 
+    def test_prefers_the_house_special_that_gives_a_card(self):
+        # two 1s: Belphemead (60) gives Bell of Confusion at the next draw, Hellmouth gives nothing special
+        s = snap((12, 24), (60, 72), [1, 1, 5])
+        s['glasses'][1]['drink_id'] = 60
+        self.assertEqual(advisor.advise(s)['best'].take, 1)
+
     def test_demons_liver_buff_counts(self):
         # the game reports Demon's Liver as BP_DrinkResultEffect_AddAlcohol with value -1: a 1 then adds nothing
         s = snap((0, 16), (55, 78), [1, 1, 5])

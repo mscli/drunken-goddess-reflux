@@ -215,7 +215,7 @@ def leaf(ctx, pc, pm, fc):
     return -f_room - danger
 
 
-def value(ctx, outs, cards=()):
+def value(ctx, outs, cards=(), gain=()):
     ev = 0.0; pw = pl = 0.0
     g = ctx.goal
     for prob, pc, pm, fc, won, lost in outs:
@@ -227,17 +227,29 @@ def value(ctx, outs, cards=()):
         elif lost:
             v = -400
             if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
-        elif ctx.cont: v = ctx.cont(pc, pm, fc, cards)
+        elif ctx.cont: v = ctx.cont(pc, pm, fc, cards, gain)
         else: v = leaf(ctx, pc, pm, fc)
         ev += prob * v; pw += prob * won; pl += prob * lost
     return ev, pw, pl
 
 
 # ---------- enumeration ----------
+def special_card(drink_id):
+    """the card a house special gives at the next draw (DrinkDataAsset.AdditionalSpecialSkill)"""
+    d = ((K or {}).get('drinks') or {}).get(str(drink_id)) or {}
+    ref = d.get('AdditionalSpecialSkill')
+    if isinstance(ref, str) and 'SkillItemV2_' in ref:
+        try: return int(ref.split('SkillItemV2_')[1][:4])
+        except ValueError: return None
+    return {50: 8, 60: 5, 70: 9, 80: 6, 90: 4, 100: 10, 110: 7}.get(drink_id)
+
+
 class Line:
-    def __init__(self, steps, outs, take, cards, ctx, est=False):
+    def __init__(self, steps, outs, take, cards, ctx, est=False, mine=()):
         self.steps, self.take, self.cards, self.est = steps, take, cards, est
-        self.ev, self.p_win, self.p_bust = value(ctx, outs, tuple(cards))
+        # drinking a house special puts its card in your hand at the next draw (seen in every logged turn)
+        gain = tuple(c for c in (special_card(g.get('drink_id')) for g in mine) if c) if 9 not in cards else ()
+        self.ev, self.p_win, self.p_bust = value(ctx, outs, tuple(cards), gain)
         if ctx.cont: keep = 0   # with lookahead, what a card is worth next turn is part of the search
         else:
             keep = sum(CARD_KEEP.get(c, 0.5) for c in cards)
@@ -262,7 +274,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
     for i, g in enumerate(G):
         rem = G[:i] + G[i + 1:]
         lines.append(Line(pre_steps + [f"take {POS[g['pos']]} ({fmt(g['abv'])})"],
-                          resolve(ctx, [g], fam_from([g])), g['pos'], pre_cards, ctx, est))
+                          resolve(ctx, [g], fam_from([g])), g['pos'], pre_cards, ctx, est, mine=[g]))
         if 9 in have:
             lines.append(Line(pre_steps + [f"Pukey Kiss, take {POS[g['pos']]} ({fmt(g['abv'])}) - it goes to Femme"],
                               resolve(ctx, [g], fam_from([g]), kiss=True), g['pos'], pre_cards + [9], ctx, est))
@@ -271,7 +283,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
             fams = [(1 - fail, rem)] + [(fail * p, x) for p, x in fam_from([g])]
             lines.append(Line(pre_steps + [f"Bell of Confusion, take {POS[g['pos']]} ({fmt(g['abv'])})"
                                            + (f" ({fail:.0%} fail)" if fail else '')],
-                              resolve(ctx, [g], fams), g['pos'], pre_cards + [5], ctx, est))
+                              resolve(ctx, [g], fams), g['pos'], pre_cards + [5], ctx, est, mine=[g]))
     if 2 in have and len(G) >= 3:
         half = {1: 0, 2: .1, 3: .25, 4: .5}.get(max(have[2]), 0)
         for a, b in itertools.combinations(range(len(G)), 2):
@@ -282,7 +294,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
                 outs += [(o[0] * half,) + o[1:] for o in resolve(ctx, mine, fam_from(mine), my_mult=0.5)]
             lines.append(Line(pre_steps + [f"Double-Fist: drink {POS[G[a]['pos']]} + {POS[G[b]['pos']]} "
                                            f"({fmt(G[a]['abv'] + G[b]['abv'])}), Femme gets the other"],
-                              outs, None, pre_cards + [2], ctx, est))
+                              outs, None, pre_cards + [2], ctx, est, mine=mine))
     if 6 in have and len(G) >= 3:
         for i, g in enumerate(G):
             rem = G[:i] + G[i + 1:]
@@ -423,14 +435,15 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
     for v in ((K or {}).get('main_rule') or {}).values():
         gauge_max = v.get('FamRuleGaugeMax', gauge_max)
 
-    def cont(pc, pm, fc, used):
-        key = (pc, pm, fc, used)
+    def cont(pc, pm, fc, used, gain=()):
+        key = (pc, pm, fc, used, gain)
         if key in memo: return memo[key]
         left = list(hand)
         if 9 in used: left = []
         for c in used:
             for i, h in enumerate(left):
                 if h['id'] == c: del left[i]; break
+        left += [e for e in (card_entry(c) for c in gain) if e]
         c2 = Ctx.__new__(Ctx); c2.__dict__.update(ctx0.__dict__)
         c2.P = dict(ctx0.P, cur=pc, max=pm); c2.F = dict(ctx0.F, cur=fc)
         c2.cont, c2.opened, c2.hand_ids = None, False, [h['id'] for h in left]
@@ -453,6 +466,15 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
         memo[key] = tot
         return tot
     return cont
+
+
+def card_entry(cid):
+    """a hand entry for a card you will draw (requirements from the game data)"""
+    d = ((K or {}).get('cards') or {}).get(str(cid))
+    if not d: return None
+    req = d.get('RankRequiredAlcohol') or [d.get('RequiredAlcohol') or 0]
+    return dict(id=cid, icon='', level=1, req=req[0], rank_req=req, req_relative=d.get('RankRequiredAlcoholMode') == 1,
+                sealed=False, facedown=False)
 
 
 def _cooled(ctx, levels):
