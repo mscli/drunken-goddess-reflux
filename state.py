@@ -107,6 +107,22 @@ class State:
 
     # ---------- snapshot ----------
     def snapshot(self):
+        s = self._snapshot()
+        self._heartbeat(s)
+        return s
+
+    def _heartbeat(self, s):
+        # every 5 s: one line in logs/heartbeat.txt saying the overlay is reading the game and what it sees
+        import time, os
+        if time.time() - getattr(self, '_hb', 0) < 5: return
+        self._hb = time.time()
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs', 'heartbeat.txt'), 'w') as f:
+                f.write(f"{time.strftime('%H:%M:%S')} " + ('no game state' if not s else
+                        f"placing={s['placing']} glasses={len(s['glasses'])} turn={s['turn']} offer={s['rule_offer_open']}"))
+        except OSError: pass
+
+    def _snapshot(self):
         if not self.ensure(): return None
         p, O = self.p, self.o
         sub, prog = self.sub, self.prog
