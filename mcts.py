@@ -1,0 +1,193 @@
+"""Turn decision by whole-showdown playouts, with the samples spent where the choice is still open (search.best_move
+played ~6 moves x 40 playouts each, so close moves were ranked by noise).
+
+- Every legal line of the turn is a candidate, not just the solver's top few; they join in the solver's order and
+  the open set doubles each round, so slow positions (long showdowns, ~80 ms a playout) spend the time on its top lines.
+- A line is split into its exact outcomes (Femme's pick, Double-Fist halving, coin flips): a win, bust or draw this
+  turn is scored exactly and only the outcomes where the showdown goes on are played forward (game.Game).
+- Lines that reach the same state (same intoxication, max, cards used and draws) share it: one set of playouts.
+- Playouts go out in rounds that double. After each round a line whose value is below the best by more than Z_DROP
+  standard errors is dropped; the search ends when one is left, when the rest are all within EPS of it, at the
+  sample cap or at the time budget.
+- Sample i of every state uses the same random numbers, and lines are compared sample by sample (paired).
+- The noise rule stays: the solver's own top line is kept unless a line beats it beyond the noise, and the bar
+  rises with the number of lines compared (the best of 30 noisy lines looks good by chance)."""
+import math, random, time
+from statistics import NormalDist
+import advisor, game, search
+
+Z_DROP = 2.5      # standard errors below the best before a line is dropped
+Z_CLOSE = 1.5     # one rival within this many standard errors is a tie, and the solver's ranking breaks it
+EPS = 0.01        # stop once every line left is surely within this of the best (showdown-win units)
+MIN_N = 2         # samples every open state of a line needs before the line can be chosen
+PRIOR_N, PRIOR_VAR = 2, 0.25   # 2 pseudo-samples of a coin-flip variance: few samples can't look certain
+
+
+class Node:
+    """a state after this turn where the showdown goes on; vals[i] = playout value with random numbers i"""
+    __slots__ = ('line', 'vals', 'wins', 'rank')
+
+    def __init__(self, line, rank):
+        self.line, self.vals, self.wins, self.rank = line, [], 0, rank
+
+    def mean(self):
+        return sum(self.vals) / len(self.vals) if self.vals else 0.0
+
+    def var(self):
+        n, m = len(self.vals), self.mean()
+        return (sum((v - m) ** 2 for v in self.vals) + PRIOR_N * PRIOR_VAR) / (n - 1 + PRIOR_N)
+
+
+class Arm:
+    """one line of the turn: exact value of its terminal outcomes plus its share of the open states"""
+    def __init__(self, line):
+        self.line, self.term, self.term_win, self.nodes = line, 0.0, 0.0, []
+
+    def ready(self):
+        return all(len(n.vals) >= MIN_N for p, n in self.nodes)
+
+    def mean(self):
+        return self.term + sum(p * n.mean() for p, n in self.nodes)
+
+    def var(self):
+        w = {}
+        for p, nd in self.nodes: w[nd] = w.get(nd, 0.0) + p   # one state can come from two outcomes
+        return sum(c * c * nd.var() / max(len(nd.vals), 1) for nd, c in w.items())
+
+    def win_rate(self):
+        return self.term_win + sum(p * n.wins / len(n.vals) for p, n in self.nodes if n.vals)
+
+
+def _forced(line, out):
+    """the line with one outcome made certain (game.Game.apply then plays exactly that outcome)"""
+    m = advisor.Line.__new__(advisor.Line)
+    m.__dict__.update(line.__dict__)
+    m.outs = [(1.0,) + tuple(out[1:])]
+    return m
+
+
+def sig(line):
+    """lines with the same cards, draws and outcomes are the same move"""
+    return tuple(sorted(line.cards)), tuple(line.gain), tuple(sorted(tuple(o) for o in line.outs))
+
+
+def z_many(z, k):
+    """z for a one-in-k comparison at the same false-alarm rate as z for one (Bonferroni)"""
+    return NormalDist().inv_cdf(1 - (1 - NormalDist().cdf(z)) / k) if k > 1 and 0 < z < 8 else z
+
+
+def se_diff(x, y):
+    """standard error of x.mean() - y.mean(). Sample i of every state shares its random numbers, so the difference
+    is taken sample by sample (shared states cancel, similar states move together); unpaired if too few samples"""
+    w = {}
+    for p, nd in x.nodes: w[nd] = w.get(nd, 0.0) + p
+    for p, nd in y.nodes: w[nd] = w.get(nd, 0.0) - p
+    w = {nd: c for nd, c in w.items() if abs(c) > 1e-12}
+    if not w: return 0.0
+    m = min(len(nd.vals) for nd in w)
+    if m < MIN_N: return math.sqrt(x.var() + y.var())
+    d = [sum(c * nd.vals[i] for nd, c in w.items()) for i in range(m)]
+    md = sum(d) / m
+    var = (sum((v - md) ** 2 for v in d) + PRIOR_N * PRIOR_VAR * sum(c * c for c in w.values())) / (m - 1 + PRIOR_N)
+    return math.sqrt(var / m)
+
+
+def best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0=6, z_drop=Z_DROP, z_close=Z_CLOSE,
+              eps=EPS, a=None):
+    """same shape as search.best_move: (advise() result with 'best' set, [(line, win rate, value)])"""
+    t0 = time.time()
+    s = dict(s, goal=advisor.default_goal(s))
+    a = a or advisor._advise(dict(s), cool_off_used=cool_off_used, depth=2)
+    if not a: return None, []
+    boards = search.boards_for(s, prog)
+    hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
+    hl += ((prog or {}).get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0
+    base = dict(s, hand_limit_total=hl, cool_off_used=cool_off_used)
+
+    def new_game(i):
+        g = game.Game(base, prog, rng=random.Random(seed * 100003 + i), boards=boards)
+        g.cool_off_used = cool_off_used
+        return g
+
+    # one arm per distinct move, in the solver's order (keeps its favourite wording)
+    arms, by_sig, nodes = [], {}, {}
+    for l in sorted(a.get('all') or [a['best']], key=lambda l: -l.score):
+        sg = sig(l)
+        if sg in by_sig: continue
+        arm = by_sig[sg] = Arm(l)
+        arms.append(arm)
+        for o in l.outs:
+            if o[0] <= 0: continue
+            f = _forced(l, o)
+            if o[4] or o[5]:   # won or lost this turn: no playout needed
+                g = new_game(0)
+                r = g.apply(f)
+                arm.term += o[0] * search.playout_value(g, r); arm.term_win += o[0] * (r == 'win')
+                continue
+            key = (tuple(o[1:4]),) + sg[:2]
+            nd = nodes.get(key) or nodes.setdefault(key, Node(f, len(arms)))
+            arm.nodes.append((o[0], nd))
+    # near your max the best Cool Off line is always in the first round, as in search.flat_move: its permanent max
+    # price ranks it low, yet it can be the only line that survives
+    P = s['player']
+    if P['max'] - P['cur'] <= 5 * advisor.Ctx(s).abv_mult + 1:
+        cool = next((i for i, x in enumerate(arms) if 3 in x.line.cards), None)
+        at = max(k0 - 1, 1)   # after the solver's own top line
+        if cool is not None and cool > at:
+            arms.insert(at, arms.pop(cool))
+            for p, nd in arms[at].nodes: nd.rank = min(nd.rank, at + 1)
+
+    def sample(nd):
+        g = new_game(len(nd.vals))
+        r = g.apply(nd.line) or g.play()
+        nd.vals.append(search.playout_value(g, r)); nd.wins += r == 'win'
+
+    # lines join in the solver's order, the open set doubling each round: when playouts are slow the time goes to
+    # the solver's top lines instead of a thin spread over all of them
+    # a line is dropped only beyond the bar of the final noise rule, which then never brings it back
+    n, k_open, dropped, played, out_of_time = n0, k0, set(), 0, False
+    z_d = max(z_drop, z_many(z_close, len(arms) - 1))
+    while True:
+        active = [x for x in arms[:k_open] if id(x) not in dropped]
+        # an open state gets samples by its weight in the lines still in play (a 10% branch needs fewer)
+        need = {}
+        for arm in active:
+            for p, nd in arm.nodes:
+                k = max(MIN_N, math.ceil(n * min(1.0, 2 * p)))
+                if need.get(id(nd), (0,))[0] < k: need[id(nd)] = (k, nd)
+        todo = sorted(need.values(), key=lambda x: x[1].rank)
+        # sample index first, the solver's favourite lines first: if time runs out, the top lines are complete
+        for i in range(n):
+            for k, nd in todo:
+                if len(nd.vals) <= i < k:
+                    sample(nd); played += 1
+                    if time.time() - t0 > budget: out_of_time = True; break
+            if out_of_time: break
+        ready = [x for x in active if x.ready()]
+        if not ready: break
+        lead = max(ready, key=Arm.mean)
+        m = lead.mean()
+        dropped |= {id(x) for x in active if x is not lead and x.ready() and m - x.mean() > z_d * se_diff(lead, x)}
+        rivals = [x for x in active if x is not lead and id(x) not in dropped]
+        if out_of_time or n >= n_max: break
+        if k_open >= len(arms):
+            if not rivals and n >= 16: break
+            if all(x.ready() and x.mean() - m + z_drop * se_diff(lead, x) <= eps for x in rivals): break
+        n, k_open = n * 2, k_open * 2
+    # the noise rule: the playouts overrule the solver's ranking only beyond their noise. Among the lines within
+    # z standard errors of the best, the solver's favourite stands; z rises with the number of lines compared
+    ready = sorted((x for x in arms if x.ready()), key=lambda x: -x.line.score) or arms[:1]
+    lead = max(ready, key=Arm.mean)
+    m, z = lead.mean(), z_many(z_close, len(ready) - 1)
+    judged = [x.line for x in ready]
+    ready = [x for x in ready if id(x) not in dropped] or [lead]   # beaten beyond the noise already
+    lead = next(x for x in ready if m - x.mean() <= z * se_diff(lead, x))
+    res = sorted(((x.line, x.win_rate(), x.mean()) for x in arms), key=lambda r: -r[2])
+    w = lead.win_rate()
+    notes = [x for x in a['notes'] if 'chance this finishes' not in x]
+    notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (' (counting only Kiss wins)' if s.get('goal') == 'kiss' else ''))
+    stats = dict(playouts=played, rounds=n, arms=len(arms), states=len(nodes), open=min(k_open, len(arms)),
+                 left=len(arms) - len(dropped), secs=time.time() - t0,
+                 se={id(x.line): math.sqrt(x.var()) for x in arms},   # standard error of each line's value
+                 judged=judged)   # the lines with enough playouts to be chosen
+    return dict(a, best=lead.line, playouts=res, notes=notes, search=stats), res

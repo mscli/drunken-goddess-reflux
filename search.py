@@ -18,8 +18,19 @@ def playout_value(g, res):
     return v - MAX_POINT * g.perm_lost
 
 
-def best_move(s, prog, cool_off_used=0, n=40, k=6, budget=2.5, seed=7):
+SEARCH = 'mcts'   # 'mcts': mcts.best_move (playouts spread over every line by need); compare: tools/eval_search.py
+
+
+def best_move(s, prog, cool_off_used=0, seed=7, **kw):
     """returns (advise() result with 'best' replaced by the playout winner, [(line, win%, value)])"""
+    if SEARCH == 'mcts':
+        import mcts
+        return mcts.best_move(s, prog, cool_off_used=cool_off_used, seed=seed)
+    return flat_move(s, prog, cool_off_used, seed=seed, **kw)
+
+
+def flat_move(s, prog, cool_off_used=0, n=40, k=6, budget=2.5, seed=7):
+    """the top k lines of the solver, n playouts each (same random numbers for every line)"""
     s = dict(s, goal=advisor.default_goal(s))
     a = advisor._advise(dict(s), cool_off_used=cool_off_used, depth=2)
     if not a: return None, []
