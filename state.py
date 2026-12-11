@@ -183,20 +183,6 @@ class State:
                              req_relative=(p.read(I('RankRequiredAlcoholMode'), 1) or b'\0')[0] == 1,
                              sealed=self.flag(I('bIsSealed')), facedown=self.flag(I('bIsFaceDown'))))
         s['hand'] = hand
-        # the game's own verdict while you pick cards: GA_MainGameState_ChoiseSkillItem lists the hand cards that
-        # can't be played right now (NotReadySkillItems) - read it instead of trusting a rebuilt requirement formula
-        s['card_phase'] = False
-        ch = 'GA_MainGameState_ChoiseSkillItem_C'
-        act = [o for o in self.live_all(ch) if self.r.value_of(o, ch, 'bIsActive')]
-        if act:
-            nr = {str(x).split(' <')[0] for x in (self.r.value_of(act[0], ch, 'NotReadySkillItems') or [])}
-            alls = {str(x).split(' <')[0] for x in (self.r.value_of(act[0], ch, 'All Skill Items') or [])}
-            items = self.tarray(G('CurrentSkillItems'))
-            if alls and len(items) == len(hand):
-                s['card_phase'] = True
-                for h, it in zip(hand, items):
-                    nm = self.name(it)
-                    if nm in alls: h.update(game_ready=nm not in nr, ready_at=s['player']['cur'])
         # glasses
         glasses = []
         gph = p.u64(M('GlassPlacementHandler'))

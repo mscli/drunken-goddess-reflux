@@ -117,16 +117,6 @@ class Regressions(unittest.TestCase):
         b1 = advisor.advise(dict(s, goal='kiss', kiss_done=True), depth=1)['best']
         self.assertGreater(b1.score, b0.score)
 
-    def test_game_ready_list_overrides_the_formula(self):
-        # while you pick cards the game lists the cards it won't allow; that beats the rebuilt requirement formula
-        s = snap((9, 12), (56, 78), [5, 1, 5], [(9, 1, -4)]); s['req_soul'] = 0
-        self.assertTrue(any(9 in l.cards for l in advisor.advise(s, depth=1)['all']))
-        s['hand'][0].update(game_ready=False, ready_at=9)
-        self.assertFalse(any(9 in l.cards for l in advisor.advise(s, depth=1)['all']))
-        s = snap((3, 12), (56, 78), [5, 1, 5], [(9, 1, -4)]); s['req_soul'] = 0
-        s['hand'][0].update(game_ready=True, ready_at=3)
-        self.assertTrue(any(9 in l.cards for l in advisor.advise(s, depth=1)['all']))
-
     def test_soul_offset_skips_pukey_kiss(self):
         # seen in game: max 10, Blessed Soul -3 active, Kiss still needed 6 - at 3/10 it is not playable
         s = snap((3, 10), (73, 78), [5, 9, 5], [(9, 1, -4)]); s['req_soul'] = -3

@@ -535,10 +535,6 @@ def playable(ctx, hand, cur, mx, coins):
         if ctx.trick_cost and coins < ctx.trick_cost * (len(sum(have.values(), [])) + 1): continue
         if ctx.req_vs_fam and cur < ctx.F['cur']: continue
         lvl = ctx.level(h, cur, mx)
-        if h.get('game_ready') is not None and cur == h.get('ready_at'):
-            # the game's own list says whether the card can be played now (state.py reads it while you pick cards)
-            if not h['game_ready']: continue
-            lvl = lvl or 1
         if lvl: have.setdefault(h['id'], []).append(lvl)
     return have
 
