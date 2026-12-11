@@ -198,19 +198,29 @@ class State:
         return s
 
     def live_all(self, cls_name):
-        """all live (non-default) instances of a Blueprint class; the list is refreshed every 2 s because the game
-        makes new instances each showdown while the old ones linger until garbage collection"""
+        """all live (non-default) instances of a Blueprint class. The game makes new instances each turn while old
+        ones linger, so the lists are refreshed every 2 s - in ONE pass over the object array for every watched
+        class (a pass costs ~0.1 s, so it must not run per class or per frame)."""
         import time
-        cache = self.__dict__.setdefault('_live', {})
-        objs, c, t = cache.get(cls_name, ([], 0, 0))
-        valid = all(self.u.cls(o) == c for o in objs)
-        if valid and any(self.r.value_of(o, cls_name, 'bIsActive') for o in objs): return objs   # still running
-        if valid and time.time() - t < 2: return objs
-        c = self.u.find(cls_name, 'BlueprintGeneratedClass')
-        objs = [x for i, x in self.u.objects() if c and self.u.cls(x) == c
-                and not (self.name(x) or '').startswith('Default__')] if c else []
-        cache[cls_name] = (objs, c, time.time())
-        return objs
+        classes = self.__dict__.setdefault('_live_cls', {})
+        objs = self.__dict__.setdefault('_live_objs', {})
+        if cls_name not in classes:
+            classes[cls_name] = self.u.find(cls_name, 'BlueprintGeneratedClass') or                 self.u.find(cls_name, 'WidgetBlueprintGeneratedClass') or 0
+            self._live_scan = 0
+        c = classes[cls_name]
+        if not c: return []
+        mine = objs.get(cls_name, [])
+        valid = all(self.u.cls(o) == c for o in mine)
+        if valid and mine and any(self.r.value_of(o, cls_name, 'bIsActive') for o in mine): return mine   # still running
+        if valid and time.time() - getattr(self, '_live_scan', 0) < 2: return mine
+        want = {v: k for k, v in classes.items() if v}
+        found = {k: [] for k in classes}
+        for i, x in self.u.objects():
+            k = want.get(self.u.cls(x))
+            if k and not (self.name(x) or '').startswith('Default__'): found[k].append(x)
+        objs.update(found)
+        self._live_scan = time.time()
+        return objs.get(cls_name, [])
 
     def live(self, cls_name):
         """the live instance of a Blueprint class: the active one if any, else the newest"""
@@ -227,9 +237,7 @@ class State:
         Water, back into Hellspirytus (GA_SkillEffect_SelectGlass_ChangeDrinkByCoinflip)."""
         if not self.ability_active('GA_SkillEffect_SelectGlass_ChangeDrinkByCoinflip_C'): return None
         cls = 'WB_CoinFlip_C'
-        c = self.u.find(cls, 'WidgetBlueprintGeneratedClass')
-        if not c: return None
-        ws = [x for i, x in self.u.objects() if self.u.cls(x) == c and not (self.name(x) or '').startswith('Default__')]
+        ws = self.live_all(cls)
         if not ws: return None
         w = ws[-1]
         V = lambda o, cn, k: self.r.value_of(o, cn, k)
