@@ -75,8 +75,15 @@ def rule_offer_advice(s, prog, k=None):
     pool = [(x['SkillItem'], None, x['Weight'], x['ChangeCost']) for x in gl.get('FamSkillItems') or []]
     combos = [(x['SkillItem'], x['PartnerSkillItem'], x['Weight'], x['ChangeCost']) for x in gl.get('FamSkillCombos') or []
               if not x.get('bRandomPair')]
-    cost = next((c for a, b, w, c in combos if a == offer and b == partner), None) if partner else \
-        next((c for a, b, w, c in pool if a == offer), None)
+    single = {a: c for a, b, w, c in pool}
+    if partner:
+        # the game may list a pair in either order; a random pair has no listed price - every listed pair costs
+        # 0.7 x its two rules' prices (210 = 0.7 x 300, 280 = 0.7 x 400, 350 = 0.7 x 500)
+        cost = next((c for a, b, w, c in combos if {a, b} == {offer, partner}), None)
+        if cost is None and offer in single and partner in single:
+            cost = round(0.7 * (single[offer] + single[partner]))
+    else:
+        cost = single.get(offer)
     if cost is None: return None
     mult = 1.0
     for v in (k.get('main_rule') or {}).values():

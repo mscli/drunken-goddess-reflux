@@ -36,6 +36,16 @@ class RuleOffers(unittest.TestCase):
         s['offer'] = ('DA_FamSkillItem_0019', None)
         self.assertFalse(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
 
+    def test_pair_offer_in_either_order(self):
+        # the game offered Limit + Triple with the pair reversed from its data table; the screen showed 210
+        import planner, knowledge
+        if not (knowledge.load().get('game_levels')): self.skipTest('needs knowledge.json from the game')
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_advisor import snap
+        s = snap((5, 10), (3, 78), [1, 1, 1], [(5, 1, 10)]); s['coins'] = 569
+        s['offer'] = ('DA_FamSkillItem_0012', 'DA_FamSkillItem_0002')
+        self.assertEqual(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['cost'], 210)
+
 
 class Discard(unittest.TestCase):
     def test_discards_checks_first(self):
