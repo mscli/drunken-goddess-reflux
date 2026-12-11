@@ -154,7 +154,9 @@ class Ctx:
         """intoxication a card needs. Rule changes (Brain Fog +20) apply to every card, also to Pukey Kiss whose
         requirement is relative to your max (seen in game: max 12 - 4 + 20 = 28)"""
         need = round(((mx + q) if relative else q) * self.req_mult) + self.req_add
-        return max(0, need + self.req_soul) if self.req_soul else need
+        # the soul offset (Blessed Soul -3) skips cards whose requirement is relative to max, i.e. Pukey Kiss
+        # (game code 4dd0520: offset applies only when RankRequiredAlcoholMode != 1)
+        return max(0, need + self.req_soul) if self.req_soul and not relative else need
 
     def usable(self, h, cur, mx, coins):
         if h['sealed'] or h['facedown']: return False

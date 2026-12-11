@@ -101,6 +101,11 @@ class Regressions(unittest.TestCase):
         s['trick_restriction'] = {}
         self.assertTrue(any(9 in l.cards for l in advisor.advise(s, depth=1)['all']))
 
+    def test_soul_offset_skips_pukey_kiss(self):
+        # seen in game: max 10, Blessed Soul -3 active, Kiss still needed 6 - at 3/10 it is not playable
+        s = snap((3, 10), (73, 78), [5, 9, 5], [(9, 1, -4)]); s['req_soul'] = -3
+        self.assertFalse(any(9 in l.cards for l in advisor.advise(s, depth=1)['all']))
+
     def test_soul_offset_lowers_requirements(self):
         s = snap((8, 30), (30, 72), [1, 5, 5], [(5, 1, 10)])
         s['req_soul'] = 0
