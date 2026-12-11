@@ -1,7 +1,7 @@
 """Decisions around the glass pick: whether a drink Change (reroll) is worth its cost, and whether to pay to
 change the rule Femme offers. Rule severities are estimates (marked est.); costs and the rule pool come from
 the game data (knowledge.json) and the live state."""
-import random
+
 import advisor, knowledge
 
 ABILITY_NAMES = {'MultiplyGlassAlcohol': 'Double/Triple', 'FamDrinkReducesAlcohol': "Demon's Decree",
@@ -95,26 +95,16 @@ def rule_offer_advice(s, prog, k=None):
     if all(a in active for a, m in rule_abilities(k, offer) + (rule_abilities(k, partner) if partner else [])):
         return None   # already accepted and running
 
-    import sim
-    base = sim.win_rate(s, (), n=24)
-
-    def sev(assets):
-        """cost of the rule(s) in Femme points: simulated showdowns with vs without it (win chance x200, plus
-        3 per extra turn); rule effects the simulator doesn't model fall back to the rough estimate"""
-        ab = [x for a in assets if a for x in rule_abilities(k, a)]
-        modelled = [(a, m) for a, m in ab if a in SIMULATED]
-        rest = sum(severity(a, m, s) for a, m in ab if a not in SIMULATED)
-        if not modelled: return rest
-        w, t = sim.win_rate(s, modelled, n=24)
-        return (base[0] - w) * 200 + max(0.0, t - base[1]) * 3 + rest
-    cur = sev([offer, partner])
-    others = [(a, w) for a, b, w, c in pool if a not in (offer, partner)]
-    tw = sum(w for a, w in others) or 1
-    exp = sum(w * sev([a]) for a, w in others) / tw
-    gain = cur - exp
+    # judged by whole simulated showdowns: the next turn under her rule vs under a random other rule (a rule
+    # lasts one turn), the rest played out to the end (search.py)
+    import search
+    others = [(rule_abilities(k, a), w) for a, b, w, c in pool if a not in (offer, partner)]
+    others = [(ab, w) for ab, w in others if ab]
+    offer_ab = rule_abilities(k, offer) + (rule_abilities(k, partner) if partner else [])
+    gain, w_keep, w_swap = search.rule_swap_gain(s, prog, offer_ab, others) if others else (0.0, 0, 0)
     name = rule_name(k, offer) + (' + ' + rule_name(k, partner) if partner else '')
     coins = s.get('coins', 0)
-    worth = coins >= cost and gain > cost * coin_value(coins, cost)
+    worth = coins >= cost and gain > cost * search.coin_worth(coins)
     return dict(name=name, cost=cost, worth=worth, gain=gain,
                 text=(f"Femme offers {name}: pay {cost:g} coins to swap it for another rule" if worth
                       else f"Femme offers {name}: accept it (swapping costs {cost:g}, not worth it)"))
@@ -198,26 +188,22 @@ def board_odds(s, prog, k, abv_mult=1):
 
 
 def change_advice(s, prog, adv, k=None):
-    """Compare this set's best play (plus its Challenge Bonus coins) with the expected best play of a fresh set,
-    minus the Change cost. Exact over every possible set (weighted), not a sample."""
-    k = k or knowledge.load()
+    """Lock In vs Change, judged by whole simulated showdowns: this set played as it is against a random new set
+    (same random numbers), with the Change price and both sets' Challenge Bonus coins."""
+    import search
     rr = prog.get('Reroll') or {}
     cost = rr.get('cost') or 0
     coins = s.get('coins', 0)
     if cost > coins or not adv: return None
     mult = adv['ctx'].abv_mult
-    cv = coin_value(coins, cost)
-    tot = 0.0
-    for pr, board in board_odds(s, prog, k, mult):
-        a2 = advisor.advise(dict(s, glasses=board), depth=1)
-        tot += pr * ((a2['best'].score if a2 else 0) + cv * challenge_bonus(s, board, mult))
-    here = advisor.advise(s, depth=1)
-    now = (here['best'].score if here else 0) + cv * challenge_bonus(s, s['glasses'], mult)
-    gain = tot - now
-    worth = gain > cost * cv + 1.0
+    bonus = challenge_bonus(s, s['glasses'], mult)
+    k = k or knowledge.load()
+    avg_bonus = sum(pr * challenge_bonus(s, b, mult) for pr, b in board_odds(s, prog, k, mult))
+    gain, w_lock, w_new = search.change_value(s, prog, cost, bonus, avg_bonus)
+    worth = gain > 0.01
     what = 'free' if not cost else f'{cost} coins'
-    return dict(worth=worth, gain=gain, cost=cost, bonus=challenge_bonus(s, s['glasses'], mult),
-                text=f"Change drinks ({what}): {'YES' if worth else 'no'} - est. {gain:+.1f} vs this set")
+    return dict(worth=worth, gain=gain, cost=cost, bonus=bonus, w_lock=w_lock, w_new=w_new,
+                text=f"Change drinks ({what}): {'YES' if worth else 'no'} - win {w_new:.0%} vs {w_lock:.0%}")
 
 
 def shelf_advice(snap, prog):
@@ -241,7 +227,7 @@ def shelf_advice(snap, prog):
     if adv and adv['best'].p_bust > 0.5:
         return [f'! every option with {vals} busts you', f'> Change ({cost})' if ch and ch['worth'] else '  no affordable Change']
     if ch and ch['worth']:
-        return [f'> Change ({cost})', f"  a new set is better (est. {ch['gain']:+.1f})"]
+        return [f'> Change ({cost})', f"  a new set wins {ch['w_new']:.0%} of simulated showdowns, this one {ch['w_lock']:.0%}"]
     bonus = f" (+{ch['bonus']:g} coins)" if ch and ch.get('bonus') else ''
     return [f'> Lock In ({vals}){plan}{bonus}']
 

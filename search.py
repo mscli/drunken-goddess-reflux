@@ -47,3 +47,59 @@ def best_move(s, prog, cool_off_used=0, n=40, k=6, budget=3.0, seed=7):
     notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (f" (next best {res[1][1]:.0%})" if len(res) > 1 else ''))
     a = dict(a, best=best, playouts=res, notes=notes)
     return a, res
+
+
+def _runs(s, prog, n, seed, setup=None, budget=2.0):
+    """average playout value and win rate of whole showdowns from s (setup(g, rng) adjusts each game first)"""
+    boards = boards_for(s, prog)
+    hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
+    hl += ((prog or {}).get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0
+    tot = w = k = 0
+    t0 = time.time()
+    for i in range(n):
+        rng = random.Random(seed * 100003 + i)
+        g = game.Game(dict(s, hand_limit_total=hl), prog, rng=rng, boards=boards)
+        if setup: setup(g, rng)
+        r = g.play()
+        tot += playout_value(g, r); w += r == 'win'; k += 1
+        if time.time() - t0 > budget and k >= 12: break
+    return tot / k, w / k
+
+
+def coin_worth(coins):
+    """showdown-win units per coin: coins buy Changes and rule swaps; with a big stack they matter little"""
+    return 0.0002 if coins >= 600 else 0.0005 if coins >= 300 else 0.001
+
+
+def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11):
+    """(gain of a Change over Lock In in win units, win% lock in, win% change). The shelf set is played as it is,
+    or replaced by a random new set (same seeds for both)."""
+    here = dict(s, glasses=[dict(g, loc=g.get('loc') or (x, 0, 0)) for g, x in zip(s['glasses'], (-26, 0, 26))])
+    v_lock, w_lock = _runs(here, prog, n, seed)
+    v_new, w_new = _runs(dict(s, glasses=[]), prog, n, seed)
+    cw = coin_worth(s.get('coins', 0))
+    gain = (v_new - v_lock) - cost * cw + (bonus_new - bonus_here) * cw
+    return gain, w_lock, w_new
+
+
+def rule_value(s, prog, abilities, n=60, seed=13):
+    """win units lost by playing the next turn with this rule instead of without it (rules last one turn)"""
+    import sim
+    base_v, base_w = _runs(dict(s, glasses=[]), prog, n, seed)
+    with_v, with_w = _runs(dict(sim.with_rules(dict(s, glasses=[]), abilities)), prog, n, seed,
+                           setup=lambda g, rng: setattr(g, 'rule_left', 1))
+    return base_v - with_v, base_w, with_w
+
+
+def rule_swap_gain(s, prog, offer_ab, others, n=60, seed=17):
+    """win units gained by paying to swap Femme's offered rule for a random other one (others: [(abilities, weight)]).
+    Both sides play the next turn under a rule (it lasts one turn), then the rest of the showdown."""
+    import sim
+    s0 = dict(s, glasses=[], rule_gauge=0, fam_effects=[])
+    v_keep, w_keep = _runs(sim.with_rules(s0, offer_ab), prog, n, seed)
+
+    def swap(g, rng):
+        ab = rng.choices([a for a, w in others], weights=[w for a, w in others])[0]
+        g.s.update(sim.with_rules(dict(g.s, fam_effects=[]), ab)); g.rule_left = 1
+    v_swap, w_swap = _runs(s0, prog, n, seed, setup=swap)
+    return v_swap - v_keep, w_keep, w_swap
