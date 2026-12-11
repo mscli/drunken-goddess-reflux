@@ -514,7 +514,7 @@ def _merge_coin_flips(lines):
         m.steps = list(pre) + [flip + ' (coin flip)', 'if Water: ' + ' / '.join(bw.steps[n:]),
                                'if Hellspirytus: ' + ' / '.join(bh.steps[n:])]
         m.take, m.cards, m.est = None, bw.cards, True
-        m.outs = [(p * 0.5,) + o[1:] for p, *o in [(x[0],) + tuple(x[1:]) for x in bw.outs]] +                  [(x[0] * 0.5,) + tuple(x[1:]) for x in bh.outs]
+        m.outs = [(o[0] * 0.5,) + tuple(o[1:]) for o in bw.outs] + [(o[0] * 0.5,) + tuple(o[1:]) for o in bh.outs]
         m.gain = bw.gain
         for a in ('ev', 'p_win', 'p_bust', 'score', 'f_gain', 'p_gain'):
             setattr(m, a, 0.5 * getattr(bw, a) + 0.5 * getattr(bh, a))
