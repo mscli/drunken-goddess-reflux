@@ -351,6 +351,16 @@ def main():
         now = mtimes()
         if now == state['mtimes'] or state.get('busy'): return
         state['mtimes'] = now
+        # only take the new code if its tests pass (run hidden, no console window)
+        import subprocess
+        d = os.path.dirname(os.path.abspath(__file__))
+        try:
+            ok = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'], cwd=d, capture_output=True,
+                                timeout=120, creationflags=0x08000000).returncode == 0
+        except Exception:
+            ok = False
+        if not ok:
+            log('new code failed its tests - keeping the running version'); return
         try:
             for m in RELOADABLE: importlib.reload(sys.modules[m])
             new = state_mod.State(); st.__class__ = new.__class__; st.__dict__ = new.__dict__
