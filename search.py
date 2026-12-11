@@ -73,7 +73,8 @@ def _runs(s, prog, n, seed, setup=None, budget=2.0):
 
 def coin_worth(coins):
     """showdown-win units per coin: coins buy Changes and rule swaps; with a big stack they matter little"""
-    return 0.0002 if coins >= 600 else 0.0005 if coins >= 300 else 0.001
+    # near the 999 cap new coins are wasted, so spending is nearly free
+    return 0.00005 if coins >= 900 else 0.0002 if coins >= 600 else 0.0005 if coins >= 300 else 0.001
 
 
 def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11):
