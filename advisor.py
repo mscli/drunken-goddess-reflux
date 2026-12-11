@@ -110,11 +110,12 @@ class Ctx:
 
     def p_gain(self, g):
         v = g['abv']
-        return v if g.get('ignore_glass_effects') else v + self.p_off
+        # Demon's Liver / Bad Buzz shift each glass, but a positive glass never goes below 0 (seen 4/4 in the logs)
+        return v if g.get('ignore_glass_effects') or not self.p_off else (max(0, v + self.p_off) if v >= 0 else v + self.p_off)
 
     def f_amount(self, g):
         v = g['abv']
-        return v if g.get('ignore_glass_effects') else v + self.f_off
+        return v if g.get('ignore_glass_effects') or not self.f_off else (max(0, v + self.f_off) if v >= 0 else v + self.f_off)
 
     def fam_drink(self, fc, amount, by_drink=True):
         """Femme's intoxication after one drink, through her rule effects"""
@@ -207,6 +208,8 @@ def fam_pick(ctx, board, mine):
         res += [((1 - q) * p, g) for p, g in rest]
     else:
         res = tail()
+    # her 'certain' centre/near-limit picks came true 11 of 15 times in the logs: keep 20% of a random pick
+    res = [(0.8 * p, g) for p, g in res if g is not None] + [(0.2 * p, g) for p, g in rand_among(avail)]
     # drop empty branches (e.g. no centre glass left after Breakthrough smashed it)
     res = [(p, g) for p, g in out + scale(res) if g is not None and p > 0]
     return res or rand_among(avail)
@@ -370,13 +373,11 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
     if 6 in have and len(G) >= 3:
         for i, g in enumerate(G):
             rem = G[:i] + G[i + 1:]
-            # after a smash the player's pick is skipped: Femme picks first (her normal SelectGlass) and you get the other
-            # (GA_MainGameState_SelectGlassBartender hands the turn back to the player only if both haven't picked)
-            fams = []
+            # after a smash Femme drinks one of the two left (her normal pick) and you drink NOTHING and draw nothing
+            # (all 4 logged Breakthrough turns: your intoxication unchanged, no card that turn)
             outs = []
             for p, f in fam_pick(ctx, rem, []):
-                mine = [x for x in rem if x is not f]
-                outs += [(p * o[0],) + o[1:] for o in resolve(ctx, mine, [(1.0, [f])])]
+                outs += [(p * o[0],) + o[1:] for o in resolve(ctx, [], [(1.0, [f])])]
             lines.append(Line(pre_steps + [f"Breakthrough: smash {POS[g['pos']]} ({fmt(g['abv'])})"],
                               outs, None, pre_cards + [6], ctx, est))
     return lines
@@ -488,7 +489,7 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2):
             yield 'Cool Off', G, minus(hv, 3), 3, False
         if 7 in hv:
             n = (ctx.P.get('glasses_drunk') or 0)
-            if n: yield f"Doping ({n} Demon's Liver next draw, -{max(hv[7])} each per glass)", G, minus(hv, 7), 7, False
+            if n: yield f"Doping (Demon's Liver next turn: -{max(hv[7])} per glass for 2 glasses)", G, minus(hv, 7), 7, False
         if 1 in hv and not ctx.opened:
             yield 'Check any glass (makes Femme use her centre-glass rules)', G, minus(hv, 1), 1, False
 
@@ -586,8 +587,8 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
         c2 = Ctx.__new__(Ctx); c2.__dict__.update(ctx0.__dict__)
         c2.P = dict(ctx0.P, cur=pc, max=pm); c2.F = dict(ctx0.F, cur=fc)
         c2.cont, c2.opened, c2.hand_ids = None, False, [h['id'] for h in left]
-        if 7 in used and 7 in have0:   # Doping: one Demon's Liver per glass drunk so far, each -level per glass
-            c2.p_off = ctx0.p_off - max(have0[7]) * ((ctx0.P.get('glasses_drunk') or 0) + 1)
+        if 7 in used and 7 in have0:   # Doping: one Demon's Liver (-level per glass, ~2 glasses) next turn (logs)
+            c2.p_off = ctx0.p_off - max(have0[7])
         have = playable(c2, left, pc, pm, coins - ctx0.trick_cost * len(used))
         tot = 0.0
         for w, vals in boards:

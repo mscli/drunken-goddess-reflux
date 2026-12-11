@@ -68,12 +68,12 @@ class FemmePick(unittest.TestCase):
     def test_weak_centre_after_check(self):
         s = snap((10, 24), (30, 72), [5, 1, 5]); b = self.board([5, 1, 5])
         got = self.dist(advisor.fam_pick(self.ctx(s, True), b, [b[0]]))
-        self.assertAlmostEqual(got[1], 0.75)   # 50% straight away, then a coin flip
+        self.assertAlmostEqual(got[1], 0.7)   # code: 50% straight away, then a coin flip (0.75); x0.8 + 20% random (logs)
 
     def test_centre_when_near_her_limit_after_check(self):
         s = snap((10, 24), (70, 72), [5, 1, 5]); b = self.board([5, 1, 5])
         got = self.dist(advisor.fam_pick(self.ctx(s, True), b, [b[0]]))
-        self.assertAlmostEqual(got[1], 1.0)
+        self.assertAlmostEqual(got[1], 0.9)   # code: certain (1.0); x0.8 + 20% random - 11 of 15 such picks came true
 
 
 class Goals(unittest.TestCase):
@@ -116,6 +116,18 @@ class Regressions(unittest.TestCase):
         b0 = advisor.advise(dict(s, goal='kiss'), depth=1)['best']
         b1 = advisor.advise(dict(s, goal='kiss', kiss_done=True), depth=1)['best']
         self.assertGreater(b1.score, b0.score)
+
+    def test_breakthrough_you_drink_nothing(self):
+        # logs (4/4): after a smash Femme drinks one of the two left, you drink nothing and draw nothing
+        s = snap((5, 24), (30, 72), [9, 9, -3], [(6, 1, 2)]); s['req_soul'] = 0
+        bt = [l for l in advisor.advise(s, depth=1)['all'] if l.cards == [6]]
+        self.assertTrue(bt)
+        self.assertTrue(all(o[1] == 5 for l in bt for o in l.outs)); self.assertEqual(bt[0].gain, ())
+
+    def test_liver_never_takes_a_glass_below_zero(self):
+        s = snap((5, 24), (30, 72), [1, 5, 5]); s['player']['buffs'] = [dict(effect='OffsetAlcoholResult', value=-3)]
+        ctx = advisor.Ctx(s)
+        self.assertEqual(ctx.p_gain(dict(abv=1)), 0); self.assertEqual(ctx.p_gain(dict(abv=5)), 2)
 
     def test_soul_offset_skips_pukey_kiss(self):
         # seen in game: max 10, Blessed Soul -3 active, Kiss still needed 6 - at 3/10 it is not playable

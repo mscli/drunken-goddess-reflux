@@ -66,6 +66,7 @@ class Game:
         self.coins0 = s.get('coins', 0)
         self.turns = 0
         self.kiss_win = False
+        self.livers = []   # [value, glasses left] from Doping
         self.kiss_used = bool(s.get('kiss_done') or s.get('kiss_used'))
 
     # ---------- the board ----------
@@ -91,6 +92,9 @@ class Game:
         s = self.s
         if len([g for g in s['glasses'] if not g.get('selected_by')]) < 3:
             s['glasses'] = self.new_board()
+        base = [b for b in s['player'].get('buffs', []) if b.get('source') != 'doping']
+        s['player'] = dict(s['player'], buffs=base + [{'effect': 'OffsetAlcoholResult', 'value': -v, 'source': 'doping'}
+                                                       for v, n in self.livers if n > 0])
         line = self.policy(self, s)
         if line is None: return 'loss'
         return self.apply(line)
@@ -104,6 +108,7 @@ class Game:
             if r <= acc: out = o; break
         _, pc, pm, fc, won, lost = out
         self.turns += 1
+        triple = advisor.Ctx(s).abv_mult >= 3   # read before this turn's rule is cleared (gauge x3 under Triple)
         if won and lost: return 'draw'
         if won:
             self.kiss_win = self.kiss_used or 9 in line.cards   # a Kiss this showdown: the Goddess Fragment
@@ -114,6 +119,11 @@ class Game:
         if 3 in line.cards and pm < s['player']['max'] and not ctx0.blessing: self.perm_lost += s['player']['max'] - pm
         if 3 in line.cards: self.cool_off_used += line.cards.count(3)
         if 9 in line.cards: self.kiss_used = True
+        new_liver = None
+        if 7 in line.cards:   # Doping: a Demon's Liver, -level per glass for ~2 glasses (logs)
+            h = next((h for h in s['hand'] if h['id'] == 7), None)
+            lvl = advisor.Ctx(s).level(h, s['player']['cur'], s['player']['max']) if h else 1
+            new_liver = [max(lvl, 1), 2]
         s['player'] = dict(s['player'], cur=pc, max=pm, glasses_drunk=(s['player'].get('glasses_drunk') or 0) + 1)
         s['fam'] = dict(s['fam'], cur=fc)
         ctx = advisor.Ctx(s)
@@ -126,6 +136,9 @@ class Game:
             rank = int((s.get('ranks') or {}).get('9', 0) or 0)
             hand = [card(1) for _ in range(rank)]
         # after the glasses are drunk: each house special you drank gives its card, plus one random base card per glass
+        drank = sum(1 for c in line.gain if not c)
+        self.livers = [[v, n - drank] for v, n in self.livers if n - drank > 0]
+        if new_liver: self.livers.append(new_liver)   # counts from next turn's glasses
         before = list(hand)   # draw weights count the hand as it was before this draw phase
         for c in line.gain:
             if c: hand.append(card(c))
@@ -153,7 +166,7 @@ class Game:
         if 5 in line.cards:
             rank = int((s.get('ranks') or {}).get('5', 0) or 0)
             n_fam = 2 if self.rng.random() < (0.5, 0.7, 0.9, 1.0)[min(rank, 3)] else 1
-        mult = 3 if advisor.Ctx(s).abv_mult >= 3 else 1
+        mult = 3 if triple else 1
         total = self.gauge + self.overflow + n_fam * mult
         self.gauge, self.overflow = min(total, GAUGE_MAX), max(total - GAUGE_MAX, 0)
         if self.gauge >= GAUGE_MAX:
