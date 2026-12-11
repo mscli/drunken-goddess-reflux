@@ -35,7 +35,9 @@ It only **reads** the game's memory and never writes to it or changes any game f
 ## The advice panel
 
 - **Your turn:** the cards to play, in order, and the glass to take (also marked `TAKE` on the glass). It looks two turns ahead.
-- **Change drinks / rule offers:** whether a Change or paying to change Femme's rule is worth the coins.
+- **Change / Lock In:** on the shelf screen, whether to Change (exact odds over every possible set, including the Challenge Bonus coins) and which glass to take after Lock In.
+- **Rule offers:** whether paying to swap Femme's rule is worth it, judged by playing out simulated showdowns with and without it.
+- **Heaven or Hell:** while the coin spins, `PRESS NOW` when the face you want is up.
 - **Not usable now:** cards blocked by their requirement, Brain Fog, Trick Tax, etc.
 - **Between showdowns:** take or skip the soul on offer, and the best souls to look for.
 - **Model check:** after each turn the tool compares the real result with its prediction (`logs/verify.jsonl` lists any mismatch).
@@ -54,6 +56,7 @@ The overlay is click-through and only draws while the game window is in focus.
 - `knowledge.py`: dumps the game data (cards, drinks, rules, souls, LEVELs) to `knowledge.json`, filled in as you play.
 - `advisor.py`: the turn solver. Femme's glass pick is reimplemented from the game's own code.
 - `planner.py`, `souls.py`, `routes.py`: Change and rule-offer advice, souls, ending checklists (`routes.py` contains spoilers).
+- `sim.py`: plays showdowns forward with the solver to measure what a rule costs.
 - `verify.py`: checks each real turn against the model.
 - `overlay.py`: draws it all in a transparent, click-through Tk window.
 
