@@ -119,7 +119,9 @@ class Game:
         hand = [h for h in hand if h]
         limit = s.get('hand_limit_total') or 0
         if limit and len(hand) > limit:
-            hand.sort(key=lambda h: -advisor.CARD_KEEP.get(h['id'], 0.5))
+            keep = dict(advisor.CARD_KEEP)
+            if s.get('goal') == 'kiss' and not self.kiss_used: keep[9] = 99   # the fragment needs a Kiss
+            hand.sort(key=lambda h: -keep.get(h['id'], 0.5))
             s['coins'] += DISCARD_COINS * (len(hand) - limit)
             hand = hand[:limit]
         s['hand'] = hand

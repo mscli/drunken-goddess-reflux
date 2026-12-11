@@ -43,9 +43,10 @@ if __name__ == '__main__':
     only = os.environ.get('DGR_PARAMS')
     params = [('T', k) for k in advisor.TUNE] + [('K', c) for c in (2, 3, 4, 5, 6, 8, 9)]
     if only: params = [p for p in params if str(p[1]) in only.split(',')]
-    get = lambda p: advisor.TUNE[p[1]] if p[0] == 'T' else advisor.CARD_KEEP[p[1]]
+    T = advisor.TUNE_KISS if os.environ.get('DGR_GOAL') == 'kiss' else advisor.TUNE
+    get = lambda p: T[p[1]] if p[0] == 'T' else advisor.CARD_KEEP[p[1]]
     def put(p, v):
-        if p[0] == 'T': advisor.TUNE[p[1]] = v
+        if p[0] == 'T': T[p[1]] = v
         else: advisor.CARD_KEEP[p[1]] = v
     best, bw = score(sts, n)
     print(f'base {best:.4f} win {bw:.3f}', flush=True)
@@ -60,4 +61,4 @@ if __name__ == '__main__':
                     best, bw, v0 = sc, w, v
                     print(f'  {p} -> {v:g}: {sc:.4f} win {w:.3f}', flush=True)
                 put(p, v0)
-        print('round', r, 'best', round(best, 4), 'TUNE', advisor.TUNE, 'KEEP', advisor.CARD_KEEP, flush=True)
+        print('round', r, 'best', round(best, 4), 'TUNE', T, 'KEEP', advisor.CARD_KEEP, flush=True)

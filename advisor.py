@@ -249,12 +249,14 @@ def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
 
 
 # weights of the turn policy's position score; tuned by self-play over whole simulated showdowns (tools/tune.py)
-TUNE = dict(lam_k=0.5, lam_lo=0.5, lam_hi=1.0, edge=6.0, last=40.0, keep=0.0, kiss=0.0, kiss_gap=0.0)   # self-play: 43% -> 65% wins
+TUNE = dict(lam_k=0.5, lam_lo=0.5, lam_hi=1.0, edge=6.0, last=40.0, keep=0.0, kiss=0.0, kiss_gap=0.0)
+# while the Goddess Fragment is still needed (goal 'kiss', no Kiss yet this showdown); self-play tuned
+TUNE_KISS = dict(TUNE, edge=0.0, kiss=1.0)   # self-play: 43% -> 65% wins
 
 
 def leaf(ctx, pc, pm, fc, cards=()):
     """heuristic value of a non-terminal state, in Femme-points (higher is better for you)"""
-    T = TUNE
+    T = TUNE_KISS if ctx.goal == 'kiss' and not ctx.kiss_used else TUNE
     f_room = ctx.fam_needed() - fc
     p_room = pm - pc
     strong = 5 * ctx.abv_mult
