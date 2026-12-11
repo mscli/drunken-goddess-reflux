@@ -71,11 +71,43 @@ def value(d, prog, target=None):
     if (ne.get('CoinGainedMultiplier') or 1) > 1: pts += 3; why.append(f"x{ne['CoinGainedMultiplier']:g} coins next fight")
     if ne.get('SpecialDrinkRateBoosts'): pts += 1; why.append('its drink shows up more')
     if ae.get('GrantKeyItems'): pts += 20; why.append('key item')
+    if (ae.get('RankUpSkillItems') or ae.get('UnlockDrinks')) and d.get('Category') == 0: pts += 0.5   # opens the next soul in its series
     if d['SoulID'] == 'SOULS_UNIQUE_ICE03' and target != 4:
         owned = prog.get('AcquiredSoulCounts') or {}
         if owned.get('SOULS_UNIQUE_ICE01') and owned.get('SOULS_UNIQUE_ICE02'):
             pts -= 100; why.append('completes the Cursed set (bad-end trap)')
     return pts, why
+
+
+def coin_value(coins, cost):
+    """est. worth of one coin in Femme points. Coins cap at 999 (MaxCoins) and are mainly needed for rule swaps
+    (200-350) and Trick Tax, so with a big stack a soul is nearly free."""
+    spare = coins - cost
+    return 0.0 if spare >= 600 else 0.02 if spare >= 350 else 0.05 if spare >= 150 else 0.15
+
+
+def bar_advice(prog, target=None, k=None):
+    """lines for the bar search: the soul you're looking at first, then the other souls placed this visit"""
+    k = k or knowledge.load()
+    se = prog.get('Search') or {}
+    assign = {str(a): b for a, b in (se.get('assign') or {}).items()}
+    spots = se.get('spots') or []
+    cur = next((x for x in spots if x.get('name') and x.get('name') == se.get('interacting')), None)
+    out = []
+    seen = set()
+    order = ([cur] if cur else []) + [x for x in spots if x is not cur]
+    for x in order:
+        sid = x.get('soul_id') or assign.get(str(x.get('id')))
+        if not sid or sid in seen: continue
+        if x.get('done') and x is not cur: continue
+        seen.add(sid)
+        a = offer_advice(sid, prog, target, k)
+        if not a: continue
+        tag = 'this soul: ' if x is cur else ''
+        out.append(('> ' if a['take'] else '  ') + tag + a['text'])
+    if out and se.get('left') is not None:
+        out.append(f"  searches left: {se['left']}")
+    return out
 
 
 def cost(d, prog, k=None):
@@ -94,7 +126,7 @@ def offer_advice(soul_id, prog, target=None, k=None):
     pts, why = value(d, prog, target)
     c = cost(d, prog, k)
     coins = prog.get('CurrentCoins') or 0
-    take = pts > 0 and coins >= c and pts >= c / 25
+    take = pts > 0 and coins >= c and pts >= c * coin_value(coins, c)
     name = soul_name(d, soul_id)
     return dict(take=take, text=f"{'TAKE' if take else 'Skip'} {name} ({c:g}c)" + (f": {', '.join(why[:2])}" if why else ''))
 

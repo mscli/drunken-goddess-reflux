@@ -286,7 +286,7 @@ class State:
             if not o: continue
             soul = V(o, cn, 'Soul DataAsset') if cn == 'BP_InteractObjectReward_C' else None
             ipd = V(o, cn, 'InteractPointData', 1) or {}
-            spots.append(dict(id=V(o, cn, 'InteractPointID'), kind=cn, soul=(soul or '').split(' <')[0] or None,
+            spots.append(dict(id=V(o, cn, 'InteractPointID'), kind=cn, name=nm, soul=(soul or '').split(' <')[0] or None,
                               soul_id=None if ipd.get('SoulID') in (None, 'None') else ipd.get('SoulID'),
                               cost=ipd.get('RequiredCoin'), done=V(o, cn, 'bIsInteracted'),
                               uses_search=ipd.get('bIsSpendSearchCost')))

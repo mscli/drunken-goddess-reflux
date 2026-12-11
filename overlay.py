@@ -243,15 +243,7 @@ def main():
         log_search(prog)
         # between showdowns: the soul on offer, the best souls to look for, and the route checklist
         out = []
-        se = prog.get('Search') or {}
-        offered = [x.get('soul_id') or x.get('soul') for x in se.get('spots') or [] if (x.get('soul_id') or x.get('soul')) and not x.get('done')]
-        offered += list((se.get('assign') or {}).values())
-        k = knowledge.load()
-        by_asset = {d.get('_name'): sid for sid, d in (k.get('souls') or {}).items()}
-        for sid in dict.fromkeys(offered):
-            sid = by_asset.get(str(sid).split(' <')[0], sid)
-            a = souls.offer_advice(sid, prog, tgt, k)
-            if a: out.append(('> ' if a['take'] else '  ') + a['text'])
+        out += souls.bar_advice(prog, tgt)
         if tgt:
             out.append(f"Route: {dict(routes.picker(prog)).get(tgt)}")
             for done, text in routes.steps(tgt, prog, co):
