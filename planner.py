@@ -33,6 +33,11 @@ def rule_name(k, asset):
     return ' + '.join(ABILITY_NAMES.get(a, a) for a, m in ab) or asset or '?'
 
 
+SIMULATED = {'FamDrinkReducesAlcohol', 'OverkillOnlyFinish', 'MultiplyGlassAlcohol', 'BrainFog', 'TrickTax', 'SuddenDeath',
+             'Armageddon', 'Astakila', 'HalveFamAlcoholAstequila', 'PlayerMaxDownUnlessStronger', 'LockRandomTrickType',
+             'ChangeAllTricksRandom', 'ReplaceRandomTrick'}
+
+
 def severity(ability, mag, s):
     """est. cost of a rule for you, in Femme-intoxication points"""
     P, F = s['player'], s['fam']
@@ -82,12 +87,22 @@ def rule_offer_advice(s, prog, k=None):
     if all(a in active for a, m in rule_abilities(k, offer) + (rule_abilities(k, partner) if partner else [])):
         return None   # already accepted and running
 
-    def sev(asset):
-        return sum(severity(a, m, s) for a, m in rule_abilities(k, asset))
-    cur = sev(offer) + (sev(partner) if partner else 0)
+    import sim
+    base = sim.win_rate(s, (), n=24)
+
+    def sev(assets):
+        """cost of the rule(s) in Femme points: simulated showdowns with vs without it (win chance x200, plus
+        3 per extra turn); rule effects the simulator doesn't model fall back to the rough estimate"""
+        ab = [x for a in assets if a for x in rule_abilities(k, a)]
+        modelled = [(a, m) for a, m in ab if a in SIMULATED]
+        rest = sum(severity(a, m, s) for a, m in ab if a not in SIMULATED)
+        if not modelled: return rest
+        w, t = sim.win_rate(s, modelled, n=24)
+        return (base[0] - w) * 200 + max(0.0, t - base[1]) * 3 + rest
+    cur = sev([offer, partner])
     others = [(a, w) for a, b, w, c in pool if a not in (offer, partner)]
     tw = sum(w for a, w in others) or 1
-    exp = sum(w * sev(a) for a, w in others) / tw
+    exp = sum(w * sev([a]) for a, w in others) / tw
     gain = cur - exp
     name = rule_name(k, offer) + (' + ' + rule_name(k, partner) if partner else '')
     coins = s.get('coins', 0)

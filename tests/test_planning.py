@@ -23,6 +23,20 @@ class Souls(unittest.TestCase):
         self.assertTrue(souls.offer_advice('SOULS_UNIQUE_ICE03', prog, 4, K)['take'])
 
 
+class RuleOffers(unittest.TestCase):
+    def test_decree_is_worth_swapping_and_trick_tax_is_not(self):
+        # judged by simulated showdowns with and without the rule (sim.py), using the knowledge.json rule pool
+        import planner, knowledge
+        if not (knowledge.load().get('game_levels')): self.skipTest('needs knowledge.json from the game')
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_advisor import snap
+        s = snap((4, 24), (30, 72), [1, 1, 1], [(2, 1, 2), (3, 1, 2), (4, 1, 10), (5, 1, 10)]); s['coins'] = 999
+        s['offer'] = ('DA_FamSkillItem_0013', None)
+        self.assertTrue(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
+        s['offer'] = ('DA_FamSkillItem_0019', None)
+        self.assertFalse(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
+
+
 class Bonus(unittest.TestCase):
     def test_challenge_bonus_matches_the_game(self):
         import planner

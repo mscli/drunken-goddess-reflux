@@ -250,6 +250,7 @@ class Line:
         # drinking a house special puts its card in your hand at the next draw (seen in every logged turn)
         gain = tuple(c for c in (special_card(g.get('drink_id')) for g in mine) if c) if 9 not in cards else ()
         self.ev, self.p_win, self.p_bust = value(ctx, outs, tuple(cards), gain)
+        self.outs, self.gain = outs, gain
         if ctx.cont: keep = 0   # with lookahead, what a card is worth next turn is part of the search
         else:
             keep = sum(CARD_KEEP.get(c, 0.5) for c in cards)
@@ -513,6 +514,8 @@ def _merge_coin_flips(lines):
         m.steps = list(pre) + [flip + ' (coin flip)', 'if Water: ' + ' / '.join(bw.steps[n:]),
                                'if Hellspirytus: ' + ' / '.join(bh.steps[n:])]
         m.take, m.cards, m.est = None, bw.cards, True
+        m.outs = [(p * 0.5,) + o[1:] for p, *o in [(x[0],) + tuple(x[1:]) for x in bw.outs]] +                  [(x[0] * 0.5,) + tuple(x[1:]) for x in bh.outs]
+        m.gain = bw.gain
         for a in ('ev', 'p_win', 'p_bust', 'score', 'f_gain', 'p_gain'):
             setattr(m, a, 0.5 * getattr(bw, a) + 0.5 * getattr(bh, a))
         out.append(m)
