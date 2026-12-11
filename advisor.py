@@ -269,6 +269,13 @@ def leaf(ctx, pc, pm, fc):
     return -f_room - danger
 
 
+def trip_death_chance():
+    pr = getattr(sys.modules.get('state'), 'LAST_PROGRESS', None) or {}
+    mr = next((v for v in ((K or {}).get('main_rule') or {}).values() if 'TripDeathChance' in v), {})
+    seen = mr.get('TripDeathEndingID', 5) in (pr.get('AchievedEndingIDs') or [])
+    return mr.get('TripDeathChanceAfterAchieved', 0.05) if seen else mr.get('TripDeathChance', 0.5)
+
+
 def value(ctx, outs, cards=(), gain=()):
     ev = 0.0; pw = pl = 0.0
     g = ctx.goal
@@ -282,6 +289,8 @@ def value(ctx, outs, cards=(), gain=()):
             v = -60   # both bust in the same turn: the game calls it a draw (GA_MainGameState_BustBoth -> CS_Battle_Draw)
         elif lost:
             v = -400
+            # busting 10+ past your max can end the run on the way out (TripDeath: 50%, 5% once seen; game data)
+            if pc - pm >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
             if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
         elif ctx.cont: v = ctx.cont(pc, pm, fc, cards, gain)
         else: v = leaf(ctx, pc, pm, fc)
