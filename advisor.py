@@ -139,16 +139,21 @@ class Ctx:
         cap = (self.ranks.get(str(cid), self.ranks.get(cid)) + 1) if self.ranks and (str(cid) in self.ranks or cid in self.ranks)             else max(h.get('level', 1), 1)
         lvl = 0
         for r, q in enumerate(reqs[:cap]):
-            need = mx + q if h['req_relative'] else q * self.req_mult + self.req_add
+            need = self.need(q, mx, h['req_relative'])
             if cur >= need: lvl = r + 1
         return lvl
+
+    def need(self, q, mx, relative):
+        """intoxication a card needs. Rule changes (Brain Fog +20) apply to every card, also to Pukey Kiss whose
+        requirement is relative to your max (seen in game: max 12 - 4 + 20 = 28)"""
+        return ((mx + q) if relative else q) * self.req_mult + self.req_add
 
     def usable(self, h, cur, mx, coins):
         if h['sealed'] or h['facedown']: return False
         if self.trick_cost and coins < self.trick_cost: return False
         if self.req_vs_fam and cur < self.F['cur']: return False
         base = (h['rank_req'] or [h['req']])[0]
-        need = mx + base if h['req_relative'] else base * self.req_mult + self.req_add
+        need = self.need(base, mx, h['req_relative'])
         return cur >= need
 
 
