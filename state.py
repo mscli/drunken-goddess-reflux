@@ -194,34 +194,33 @@ class State:
                                       ignore_glass_effects=self.flag(D('bIgnorePerGlassAlcoholEffects'))))
         return s
 
-    def live(self, cls_name):
-        """the live (non-default) instance of a Blueprint class, cached; searched again at most every 2 s"""
+    def live_all(self, cls_name):
+        """all live (non-default) instances of a Blueprint class; the list is refreshed every 2 s because the game
+        makes new instances each showdown while the old ones linger until garbage collection"""
         import time
         cache = self.__dict__.setdefault('_live', {})
-        o, c, t = cache.get(cls_name, (0, 0, 0))
-        if o and c and self.u.cls(o) == c: return o
-        if time.time() - t < 2: return 0
+        objs, c, t = cache.get(cls_name, ([], 0, 0))
+        valid = all(self.u.cls(o) == c for o in objs)
+        if valid and any(self.r.value_of(o, cls_name, 'bIsActive') for o in objs): return objs   # still running
+        if valid and time.time() - t < 2: return objs
         c = self.u.find(cls_name, 'BlueprintGeneratedClass')
-        o = 0
-        if c:
-            for i, x in self.u.objects():
-                if self.u.cls(x) == c and not (self.name(x) or '').startswith('Default__'): o = x; break
-        cache[cls_name] = (o, c, time.time())
-        return o
+        objs = [x for i, x in self.u.objects() if c and self.u.cls(x) == c
+                and not (self.name(x) or '').startswith('Default__')] if c else []
+        cache[cls_name] = (objs, c, time.time())
+        return objs
+
+    def live(self, cls_name):
+        """the live instance of a Blueprint class: the active one if any, else the newest"""
+        objs = self.live_all(cls_name)
+        act = [o for o in objs if self.r.value_of(o, cls_name, 'bIsActive')]
+        return (act or objs[-1:] or [0])[0]
 
     def ability_active(self, cls_name):
-        o = self.live(cls_name)
-        return bool(o) and bool(self.r.value_of(o, cls_name, 'bIsActive'))
+        return any(self.r.value_of(o, cls_name, 'bIsActive') for o in self.live_all(cls_name))
 
     def reroll(self):
         """live drink-Change state: {'cost': next Change cost, 'count': Changes made this turn} or None"""
-        c = self.u.find('GA_MainGameState_PlayDrinkToBoard_C', 'BlueprintGeneratedClass')
-        if not c: return None
-        if not (self.reroll_ga and self.u.cls(self.reroll_ga) == c):
-            self.reroll_ga = None
-            for i, o in self.u.objects():
-                if self.u.cls(o) == c and not (self.name(o) or '').startswith('Default__'):
-                    self.reroll_ga = o; break
+        self.reroll_ga = self.live('GA_MainGameState_PlayDrinkToBoard_C')
         if not self.reroll_ga: return None
         V = lambda k: self.r.value_of(self.reroll_ga, 'GA_MainGameState_PlayDrinkToBoard_C', k)
         cost, count = V('RerollCost'), V('RerollCount')
