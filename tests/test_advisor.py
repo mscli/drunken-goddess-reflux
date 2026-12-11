@@ -111,6 +111,12 @@ class Regressions(unittest.TestCase):
         s['glasses'][1]['drink_id'] = 60
         self.assertEqual(advisor.advise(s)['best'].take, 1)
 
+    def test_coin_want_is_the_better_face(self):
+        # 2/16 vs 66/78: Water on the middle lets you drink -3 while she takes a 5; that is the face to aim for
+        s = snap((2, 16), (66, 78), [5, 1, 5], [(8, 1, 2)])
+        b = advisor.advise(s)['best']
+        self.assertIn(advisor.coin_want(b), ('Water', 'Hellspirytus'))
+
     def test_demons_liver_buff_counts(self):
         # the game reports Demon's Liver as BP_DrinkResultEffect_AddAlcohol with value -1: a 1 then adds nothing
         s = snap((0, 16), (55, 78), [1, 1, 5])

@@ -221,6 +221,24 @@ class State:
     def ability_active(self, cls_name):
         return any(self.r.value_of(o, cls_name, 'bIsActive') for o in self.live_all(cls_name))
 
+    def coin(self):
+        """Heaven or Hell coin, while it spins: which face would win if you pressed now.
+        Game logic (WB_CoinFlip.IsCurrentFront): front = flipbook frame 0-5 or 15+; front turns the glass into
+        Water, back into Hellspirytus (GA_SkillEffect_SelectGlass_ChangeDrinkByCoinflip)."""
+        if not self.ability_active('GA_SkillEffect_SelectGlass_ChangeDrinkByCoinflip_C'): return None
+        cls = 'WB_CoinFlip_C'
+        c = self.u.find(cls, 'WidgetBlueprintGeneratedClass')
+        if not c: return None
+        ws = [x for i, x in self.u.objects() if self.u.cls(x) == c and not (self.name(x) or '').startswith('Default__')]
+        if not ws: return None
+        w = ws[-1]
+        V = lambda o, cn, k: self.r.value_of(o, cn, k)
+        if V(w, cls, 'bUseFallbackResult'): return {'front': bool(V(w, cls, 'bFallbackFront')), 'frame': None}
+        fo = self.p.u64(w + self.o(cls, 'WB_PaperFlipbook_C_0'))
+        if not fo: return None
+        n = self.p.i32(fo + self.o('WB_PaperFlipbook_C', 'Counter'))
+        return {'front': 0 <= n <= 5 or n >= 15, 'frame': n}
+
     def reroll(self):
         """live drink-Change state: {'cost': next Change cost, 'count': Changes made this turn} or None"""
         self.reroll_ga = self.live('GA_MainGameState_PlayDrinkToBoard_C')

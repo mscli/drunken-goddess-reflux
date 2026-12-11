@@ -302,6 +302,7 @@ def main():
                         lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")
                     if state.get('offer_line'): lines.append(state['offer_line'])
                     state['adv'], state['lines'] = adv, lines
+                    if adv and advisor.coin_want(adv['best']): state['coin_want'] = advisor.coin_want(adv['best'])
                     head = ' | '.join(l.strip() for l in lines[1:3])
                     if head != state.get('last_head'):
                         state['last_head'] = head; log(f'panel: {head}')
@@ -312,6 +313,20 @@ def main():
             threading.Thread(target=work, daemon=True).start()
         adv, lines = state['adv'], state['lines']
         if not state['panel']: return
+        # Heaven or Hell: the coin face that would win if you pressed right now (read every tick)
+        try:
+            coin = st.coin()
+        except Exception:
+            coin = None
+        if coin:
+            want = state.get('coin_want')   # remembered from the advice given before the card was played
+            face = 'Water' if coin['front'] else 'Hellspirytus'
+            if want:
+                lines = [('> PRESS NOW' if face == want else '  wait') + f' - coin shows {face}, you want {want}'] + lines
+            else:
+                lines = [f'  coin shows {face}'] + lines
+            if state.get('coin_log') != (coin['frame'], want):
+                state['coin_log'] = (coin['frame'], want); log(f"coin frame {coin['frame']} front={coin['front']} want={want}")
         if not snap['glasses'] and not lines: return
         st_ = checker.stats
         if st_['ok'] + st_['bad']:

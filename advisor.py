@@ -516,10 +516,20 @@ def _merge_coin_flips(lines):
         m.take, m.cards, m.est = None, bw.cards, True
         m.outs = [(o[0] * 0.5,) + tuple(o[1:]) for o in bw.outs] + [(o[0] * 0.5,) + tuple(o[1:]) for o in bh.outs]
         m.gain = bw.gain
+        m.want = 'Water' if bw.score >= bh.score else 'Hellspirytus'   # the face to aim for if you can time the coin
         for a in ('ev', 'p_win', 'p_bust', 'score', 'f_gain', 'p_gain'):
             setattr(m, a, 0.5 * getattr(bw, a) + 0.5 * getattr(bh, a))
         out.append(m)
     return out
+
+
+def coin_want(line):
+    """which coin face the line wants from Heaven or Hell ('Water' / 'Hellspirytus'), or None"""
+    if getattr(line, 'want', None): return line.want
+    for st in line.steps:
+        if st.startswith('Heaven or Hell') and '-> Water' in st: return 'Water'
+        if st.startswith('Heaven or Hell') and '-> Hellspirytus' in st: return 'Hellspirytus'
+    return None
 
 
 def summary(s, adv):

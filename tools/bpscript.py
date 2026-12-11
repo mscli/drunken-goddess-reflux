@@ -17,7 +17,7 @@ def ffield_name(a):
     # FField: Class at 0x08 (FFieldClass name at +0), Name at 0x20
     c = p.u64(a + 8)
     if not c: return None
-    cn = u.fname(c)
+    cn = u.fname(c + 8)   # FFieldClass name is at +8
     if cn and cn.endswith('Property'):
         return f'{u.fname(a + 0x20)}:{cn}'
     return None
