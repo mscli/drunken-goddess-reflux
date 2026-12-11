@@ -1,0 +1,53 @@
+import os, random, sys, unittest
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import advisor, knowledge
+
+PROG = {'CurrentGameLevel': 3, 'BaseHandLimit': 5, 'CachedPassiveTotals': {'HandLimitBonus': 2},
+        'UnlockedDrinks': ['DA_Drink_0010', 'DA_Drink_0020', 'DA_Drink_0050', 'DA_Drink_0090']}
+
+
+def needs_data(t):
+    if not knowledge.load().get('cards'): t.skipTest('needs knowledge.json from the game')
+
+
+class Playouts(unittest.TestCase):
+    def test_showdowns_end_and_max_matters(self):
+        # whole simulated showdowns always end, and more max room wins more often
+        needs_data(self)
+        import game, search
+        from test_advisor import snap
+        rates = []
+        for mx in (8, 40):
+            s = snap((1, mx), (1, 78), [1, 5, 5], [(1, 1, 1)])
+            s['hand_limit_total'] = 7
+            boards = search.boards_for(s, PROG)
+            res = [game.Game(s, PROG, rng=random.Random(i), boards=boards).play() for i in range(40)]
+            self.assertTrue(all(r in ('win', 'loss', 'draw') for r in res))
+            rates.append(sum(r == 'win' for r in res) / len(res))
+        self.assertGreater(rates[1], rates[0])
+
+    def test_takes_the_win_on_the_board(self):
+        # Femme at 75/78 with a 5 she will drink: the planner's move wins on the spot
+        needs_data(self)
+        import search
+        from test_advisor import snap
+        s = snap((2, 30), (75, 78), [5, 5, 1], [(1, 1, 1)])
+        a, res = search.best_move(s, PROG, n=10)
+        self.assertGreaterEqual(a['best'].p_win, 0.99)
+
+    def test_cool_off_max_loss_is_counted(self):
+        # Cool Off's max loss is permanent, so a playout that uses it is charged for every point
+        needs_data(self)
+        import game, search
+        from test_advisor import snap
+        s = snap((9, 10), (1, 78), [5, 5, 5], [(3, 1, 2)]); s['hand_limit_total'] = 7
+        g = game.Game(s, PROG, rng=random.Random(1), boards=search.boards_for(s, PROG))
+        a = advisor._advise(dict(s), depth=1)
+        cool = next(l for l in a['all'] if 3 in l.cards)
+        g.apply(cool)
+        self.assertGreater(g.perm_lost, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -6,8 +6,12 @@ expectimax over Femme's pick and the next turn's random board.
 Exact (read from the game): glass values, card ranks and their numbers, active rules, buffs, requirement
 offsets, trick tax. Estimated (marked "est."): Heaven or Hell's coin flip below Lv3 (you can time it; see the coin hint).
 Femme's pick is exact: reimplemented from BCS_BartenderSelectGlassAlgorithmDataAsset::SelectGlass."""
-import itertools, re
+import itertools, re, sys
 import knowledge
+
+# the playout planner's modules are not in the overlay's reload list: drop them so a reload of this module
+# also brings in their newest version
+for _m in ('search', 'game'): sys.modules.pop(_m, None)
 
 # ---------- names ----------
 CARD = {1: 'Check', 2: 'Double-Fist', 3: 'Cool Off', 4: "Demon's Blessing", 5: 'Bell of Confusion',
@@ -191,7 +195,9 @@ def fam_pick(ctx, board, mine):
         res += [((1 - q) * p, g) for p, g in rest]
     else:
         res = tail()
-    return out + scale(res)
+    # drop empty branches (e.g. no centre glass left after Breakthrough smashed it)
+    res = [(p, g) for p, g in out + scale(res) if g is not None and p > 0]
+    return res or rand_among(avail)
 
 
 # ---------- outcomes ----------
@@ -230,16 +236,21 @@ def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
     return out
 
 
+# weights of the turn policy's position score; tuned by self-play over whole simulated showdowns (tools/tune.py)
+TUNE = dict(lam_k=0.5, lam_lo=0.25, lam_hi=2.0, edge=3.0, last=40.0, keep=0.6)
+
+
 def leaf(ctx, pc, pm, fc):
     """heuristic value of a non-terminal state, in Femme-points (higher is better for you)"""
+    T = TUNE
     f_room = ctx.fam_needed() - fc
     p_room = pm - pc
     strong = 5 * ctx.abv_mult
     # your headroom is a resource: worth more when she still needs a lot compared to what you can take
-    lam = min(2.0, max(0.25, 0.5 * f_room / max(1, p_room)))
+    lam = min(T['lam_hi'], max(T['lam_lo'], T['lam_k'] * f_room / max(1, p_room)))
     danger = -lam * min(p_room, max(f_room, 5))
-    if p_room <= strong: danger += (strong + 1 - p_room) * 3.0
-    if p_room <= 1: danger += 40
+    if p_room <= strong: danger += (strong + 1 - p_room) * T['edge']
+    if p_room <= 1: danger += T['last']
     return -f_room - danger
 
 
@@ -290,7 +301,7 @@ class Line:
                 for c in cards:
                     if c in rest: rest.remove(c)
                 keep += sum(CARD_KEEP.get(c, 0.5) for c in rest)
-        self.score = self.ev - 0.6 * keep - 0.02 * ctx.trick_cost * len(cards) - PERM_MAX_COST * getattr(ctx, 'perm_lost', 0)
+        self.score = self.ev - TUNE['keep'] * keep - 0.02 * ctx.trick_cost * len(cards) - PERM_MAX_COST * getattr(ctx, 'perm_lost', 0)
         self.f_gain = sum(o[0] * (o[3] - ctx.F['cur']) for o in outs)
         self.p_gain = sum(o[0] * (o[1] - ctx.P['cur']) for o in outs)
 
@@ -342,7 +353,23 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
     return lines
 
 
+PLAYOUTS = True   # judge the top moves by whole simulated showdowns (search.py)
+
+
 def advise(s, cool_off_used=0, extra_req=0, depth=2):
+    """the turn's best line. depth 2 (the live advice) re-ranks the top lines by playing whole showdowns forward"""
+    if depth >= 2 and PLAYOUTS and not extra_req:
+        try:
+            import search, state
+            prog = getattr(state, 'LAST_PROGRESS', None) or {}
+            a, res = search.best_move(s, prog, cool_off_used=cool_off_used)
+            if a: return a
+        except Exception:
+            import traceback; traceback.print_exc()
+    return _advise(s, cool_off_used, extra_req, depth)
+
+
+def _advise(s, cool_off_used=0, extra_req=0, depth=2):
     ctx = Ctx(s, extra_req)
     gl = [g for g in s['glasses'] if g.get('loc') and not g.get('selected_by')]
     if len(gl) < 2: return None
@@ -425,7 +452,7 @@ def advise(s, cool_off_used=0, extra_req=0, depth=2):
     if best.p_win > 0.001: notes.append(f"{best.p_win:.0%} chance this finishes her")
     if ctx.trick_cost and best.cards: notes.append(f"costs {fmt(ctx.trick_cost * len(best.cards))} coins (Trick Tax)")
     if ctx.last_call: notes.append(f"Last Call: she must reach {ctx.fam_needed()}")
-    return dict(best=best, alts=lines[1:4], notes=notes, ctx=ctx, glasses=G, n_lines=len(lines))
+    return dict(best=best, alts=lines[1:4], all=lines, notes=notes, ctx=ctx, glasses=G, n_lines=len(lines))
 
 
 def playable(ctx, hand, cur, mx, coins):

@@ -1,0 +1,167 @@
+"""Whole-showdown simulator: plays a showdown from any live snapshot to its end (win, loss or draw), with the
+game's own rules - Femme's pick, card effects, the next boards, the cards you draw after each glass, the hand
+limit, Femme's rule every third turn and the permanent max cost of Cool Off.
+
+The planner (planner.best_move) uses it to judge a move by how often whole showdowns are won after it, instead
+of by a two-turn score."""
+import random
+import advisor, knowledge
+
+GAUGE_MAX = 3          # DA_MainGameRule.FamRuleGaugeMax: Femme adds a rule for one turn every third turn
+DISCARD_COINS = 20     # DA_MainGameRule.HandDiscardCoinPerCard
+MAX_TURNS = 40
+
+
+def _k():
+    return advisor.K or knowledge.load()
+
+
+def card(cid, ranks=None):
+    """a hand entry for card cid (requirements from the game data)"""
+    e = advisor.card_entry(cid)
+    if not e: return None
+    return e
+
+
+def normalize(s):
+    """fills hand entries from the game data where an old log lacks fields (rank_req, req_relative, ...)"""
+    hand = [{**(card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in s['hand']]
+    return dict(s, hand=[h for h in hand if 'rank_req' in h])
+
+
+class Game:
+    """one simulated showdown; st is a snapshot-shaped dict (state.State.snapshot())"""
+
+    def __init__(self, s, prog=None, rng=None, policy=None, boards=None):
+        self.rng = rng or random.Random()
+        self.prog = prog or {}
+        self.policy = policy or default_policy
+        self.boards = boards   # [(prob, board)] of a fresh set; built once per planner call
+        P, F = s['player'], s['fam']
+        hand = [{**(card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in s['hand']]   # old logs lack rank_req
+        self.s = dict(s, player=dict(P), fam=dict(F), hand=[h for h in hand if 'rank_req' in h],
+                      glasses=list(s.get('glasses') or []), fam_effects=list(s.get('fam_effects') or []))
+        self.base_tr = dict(s.get('trick_restriction') or {}); self.base_dd = dict(s.get('drink_draw') or {})
+        self.rule_left = 1 if self.s['fam_effects'] else 0   # an active rule ends after this turn
+        self.gauge = s.get('rule_gauge', 0) or 0
+        self.perm_lost = 0
+        self.cool_off_used = s.get('cool_off_used', 0)
+        self.coins0 = s.get('coins', 0)
+        self.turns = 0
+
+    # ---------- the board ----------
+    def new_board(self):
+        allowed = (self.s.get('drink_draw') or {}).get('AllowedAlcohols') or []
+        boards = self.boards
+        if allowed:   # a rule that limits the drinks (Sudden Death, Armageddon)
+            boards = [(p, b) for p, b in boards if all(g['alc'] in allowed for g in b)] or boards
+            tot = sum(p for p, b in boards); boards = [(p / tot, b) for p, b in boards]
+        mult = advisor.Ctx(self.s).abv_mult
+        r, acc = self.rng.random(), 0.0
+        for p, b in boards:
+            acc += p
+            if r <= acc: break
+        b = [dict(g, alc=g['alc'] * mult) for g in b]
+        self.rng.shuffle(b)
+        for g, x in zip(b, (-26, 0, 26)): g['loc'] = (x, 0, 0)
+        return b
+
+    # ---------- one turn ----------
+    def turn(self):
+        """plays one turn; returns None to continue or the result ('win' / 'loss' / 'draw')"""
+        s = self.s
+        if len([g for g in s['glasses'] if not g.get('selected_by')]) < 3:
+            s['glasses'] = self.new_board()
+        line = self.policy(self, s)
+        if line is None: return 'loss'
+        return self.apply(line)
+
+    def apply(self, line):
+        s = self.s
+        r, acc = self.rng.random(), 0.0
+        out = line.outs[-1]
+        for o in line.outs:
+            acc += o[0]
+            if r <= acc: out = o; break
+        _, pc, pm, fc, won, lost = out
+        self.turns += 1
+        if won and lost: return 'draw'
+        if won: return 'win'
+        if lost: return 'draw' if fc >= s['fam']['max'] else 'loss'
+        # Cool Off's max loss is permanent; other max changes (Femme's Blessing) are counted the same way
+        if pm < s['player']['max']: self.perm_lost += s['player']['max'] - pm
+        if 3 in line.cards: self.cool_off_used += line.cards.count(3)
+        s['player'] = dict(s['player'], cur=pc, max=pm, glasses_drunk=(s['player'].get('glasses_drunk') or 0) + 1)
+        s['fam'] = dict(s['fam'], cur=fc)
+        ctx = advisor.Ctx(s)
+        s['coins'] = s.get('coins', 0) - ctx.trick_cost * len(line.cards)
+        hand = list(s['hand'])
+        for c in line.cards:
+            for i, h in enumerate(hand):
+                if h['id'] == c: del hand[i]; break
+        if 9 in line.cards:   # Pukey Kiss clears your hand, then gives Checks by its rank
+            rank = int((s.get('ranks') or {}).get('9', 0) or 0)
+            hand = [card(1) for _ in range(rank)]
+        # after the glasses are drunk: each house special you drank gives its card, plus one random base card per glass
+        for c in line.gain:
+            if c: hand.append(card(c))
+            else:
+                b = self.draw_base(hand)
+                if b: hand.append(card(b))
+        hand = [h for h in hand if h]
+        limit = s.get('hand_limit_total') or 0
+        if limit and len(hand) > limit:
+            hand.sort(key=lambda h: -advisor.CARD_KEEP.get(h['id'], 0.5))
+            s['coins'] += DISCARD_COINS * (len(hand) - limit)
+            hand = hand[:limit]
+        s['hand'] = hand
+        s['glasses'] = []
+        s['turn'] = s.get('turn', 0) + 1
+        # Femme's rule: the gauge fills one per turn; when full she adds a rule for the next turn only
+        if self.rule_left:
+            s['fam_effects'] = []; self.rule_left = 0
+            s['trick_restriction'], s['drink_draw'] = dict(self.base_tr), dict(self.base_dd)
+        self.gauge += 1
+        if self.gauge >= GAUGE_MAX:
+            self.gauge = 0
+            ab = self.random_rule()
+            if ab:
+                import sim
+                s.update(sim.with_rules(dict(s, fam_effects=[]), ab))
+                self.rule_left = 1
+        return None
+
+    def draw_base(self, hand):
+        cards = _k().get('cards') or {}
+        ws = []
+        for cid in (1, 2, 3):
+            d = cards.get(str(cid)) or {}
+            base = d.get('RandomDrawRate') or {1: 70, 2: 20, 3: 10}[cid]
+            ws.append(base * (d.get('HandCountDrawDecay') or 1.0) ** sum(1 for h in hand if h and h['id'] == cid))
+        return self.rng.choices((1, 2, 3), weights=ws)[0]
+
+    def random_rule(self):
+        """one of the level's rules (or rule pairs), by the game's weights"""
+        k = _k()
+        level = self.prog.get('CurrentGameLevel') or self.s.get('game_level')
+        gl = next((g for g in (k.get('game_levels') or {}).values() if g.get('LevelIndex') == level), None)
+        if not gl: return []
+        import planner
+        pool = [((x['SkillItem'],), x['Weight']) for x in gl.get('FamSkillItems') or []]
+        combos = [((x['SkillItem'], x['PartnerSkillItem']), x['Weight']) for x in gl.get('FamSkillCombos') or []
+                  if not x.get('bRandomPair')]
+        cc = gl.get('FamSkillComboBaseChance') or 0
+        src = combos if combos and self.rng.random() < cc else pool
+        assets = self.rng.choices([a for a, w in src], weights=[w for a, w in src])[0]
+        return [x for a in assets for x in planner.rule_abilities(k, a)]
+
+    def play(self):
+        for _ in range(MAX_TURNS):
+            r = self.turn()
+            if r: return r
+        return 'loss'
+
+
+def default_policy(g, s):
+    a = advisor.advise(dict(s, cool_off_used=g.cool_off_used), cool_off_used=g.cool_off_used, depth=1)
+    return a['best'] if a else None

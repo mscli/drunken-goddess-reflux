@@ -8,6 +8,9 @@ from ue import UE
 from reflect import Reflect
 
 
+LAST_PROGRESS = None
+
+
 class Offsets:
     """Property offsets looked up by name through Unreal reflection."""
     def __init__(self, u):
@@ -328,6 +331,8 @@ class State:
         diff = self.r.enum_label('EBCS_Difficulty', diff)
         out['Difficulty'] = diff
         out['hard'] = isinstance(diff, str) and 'hard' in diff.lower()
+        global LAST_PROGRESS
+        LAST_PROGRESS = out   # shared with the planner (unlocked drinks, hand limit) without passing it around
         return out
 
     def _obj_named(self, name):

@@ -2,6 +2,7 @@
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import advisor
+advisor.PLAYOUTS = False   # rule tests check the exact solver; search.py has its own tests
 
 
 def snap(p, f, glasses, hand=(), effects=(), coins=500, restriction=None):
