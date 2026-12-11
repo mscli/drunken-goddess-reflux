@@ -181,12 +181,18 @@ class Reflect:
         """one reflected property of a live object, by class and property name"""
         import time
         hit = self.prop_cache.get(clsname)
+        if isinstance(hit, tuple) and time.time() - hit[2] > 1:
+            # Blueprint classes are unloaded and reloaded at a new address between showdowns; their property
+            # records go with them, so the cached class is re-checked once a second
+            if self.u.alive(hit[0], clsname): self.prop_cache[clsname] = hit = (hit[0], hit[1], time.time())
+            else: hit = None
         if hit is None or (isinstance(hit, float) and time.time() - hit > 2):
             c = self.u.find(clsname, 'Class') or self.u.find(clsname, 'BlueprintGeneratedClass')                 or self.u.find(clsname, 'WidgetBlueprintGeneratedClass')
             # a Blueprint class loads only when the game first needs it: remember a miss for 2 s, never for good
-            self.prop_cache[clsname] = {n: (off, f) for n, off, size, f, owner in self.u.props(c)} if c else time.time()
-        if not isinstance(self.prop_cache[clsname], dict): return None
-        off, f = self.prop_cache[clsname].get(prop, (None, None))
+            self.prop_cache[clsname] = (c, {n: (off, f) for n, off, size, f, owner in self.u.props(c)}, time.time()) \
+                if c else time.time()
+        if not isinstance(self.prop_cache[clsname], tuple): return None
+        off, f = self.prop_cache[clsname][1].get(prop, (None, None))
         return None if f is None else self.value(f, o + off, depth)
 
     def dump(self, o, depth=None):

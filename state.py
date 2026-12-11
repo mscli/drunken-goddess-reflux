@@ -85,9 +85,7 @@ class State:
         return [struct.unpack_from('<Q', raw, 8 * i)[0] for i in range(len(raw) // 8)]
 
     def icon(self, asset, cls):
-        o = self.p.u64(asset + self.o(cls, 'Icon'))
-        if o not in self._icon_cache: self._icon_cache[o] = self.name(o) or ''
-        return self._icon_cache[o]
+        return self.name(self.p.u64(asset + self.o(cls, 'Icon'))) or ''   # not cached: addresses get reused after unloads
 
     def flag(self, a):
         return bool((self.p.read(a, 1) or b'\0')[0] & 1)
@@ -129,7 +127,9 @@ class State:
         # effects with bIsActive still set after a rule ends, so it can't be trusted.)
         eff, names = [], []
         for f in self.tarray(M('CurrentFamSkills')):
-            if f not in self._rule_cache:
+            # keyed by address + asset name: an unloaded rule's address can be reused by a different rule
+            key = (f, self.name(f))
+            if key not in self._rule_cache:
                 d = self.r.dump(f, 6)
                 ab = []
                 for sd in (d.get('SkillDataMap') or {}).values():
@@ -137,8 +137,8 @@ class State:
                         for e in rk.get('SkillEffects') or []:
                             if isinstance(e, dict) and e.get('FamAbilityClass'):
                                 ab.append((ability_name(e['FamAbilityClass'].split(' <')[0]), round(e.get('EventMagnitude') or 0, 3)))
-                self._rule_cache[f] = (d.get('ItemName') or d.get('_name'), ab)
-            nm, ab = self._rule_cache[f]
+                self._rule_cache[key] = (d.get('ItemName') or d.get('_name'), ab)
+            nm, ab = self._rule_cache[key]
             names.append(nm); eff += ab
         s['fam_effects'] = eff
         s['fam_rules'] = names
@@ -209,6 +209,10 @@ class State:
         classes = self.__dict__.setdefault('_live_cls', {})
         objs = self.__dict__.setdefault('_live_objs', {})
         miss = self.__dict__.setdefault('_live_miss', {})
+        if classes.get(cls_name) and time.time() - miss.get(('ok', cls_name), 0) > 1:
+            # Blueprint classes are unloaded and loaded again at a new address between showdowns: check once a second
+            miss[('ok', cls_name)] = time.time()
+            if not self.u.alive(classes[cls_name], cls_name): classes[cls_name] = 0; objs[cls_name] = []
         if not classes.get(cls_name) and time.time() - miss.get(cls_name, 0) > 2:
             # Blueprint classes load only when the game first needs them (e.g. the first showdown after launch),
             # so a miss is retried every 2 s instead of being remembered
@@ -218,7 +222,7 @@ class State:
         c = classes.get(cls_name)
         if not c: return []
         mine = objs.get(cls_name, [])
-        valid = all(self.u.cls(o) == c for o in mine)
+        valid = all(self.u.alive(o) and self.u.cls(o) == c for o in mine)
         if valid and mine and any(self.r.value_of(o, cls_name, 'bIsActive') for o in mine): return mine   # still running
         if valid and time.time() - getattr(self, '_live_scan', 0) < 2: return mine
         want = {v: k for k, v in classes.items() if v}

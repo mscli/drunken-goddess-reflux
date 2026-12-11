@@ -125,6 +125,17 @@ class UE:
             c = self.p.u64(c + 0x40)
         return out
 
+    def alive(self, o, name=None):
+        """o is still a live object (its slot in the object array points back at it) and, if given, still has that
+        name. Blueprint classes are unloaded and loaded again at a new address between showdowns, so a cached
+        class pointer must be checked before use."""
+        if not o: return False
+        idx = self.p.i32(o + 0xC)
+        if idx < 0 or idx >= self.p.i32(self.objarr + 8): return False
+        chunk = self.p.u64(self.p.u64(self.objarr) + 8 * (idx >> 16))
+        if not chunk or self.p.u64(chunk + (idx & 0xFFFF) * 0x18 + 8) != o: return False
+        return name is None or self.fname(o + 0x18) == name
+
     def find(self, name, clsname=None):
         for i, o in self.objects():
             if self.fname(o + 0x18) == name and (clsname is None or self.fname(self.cls(o) + 0x18) == clsname):
