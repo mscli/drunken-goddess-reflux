@@ -93,6 +93,21 @@ class Goals(unittest.TestCase):
 
 
 class Regressions(unittest.TestCase):
+    def test_kiss_needs_brain_fog_too(self):
+        # seen in game: under Brain Fog Pukey Kiss needed 28 at max 12 (12 - 4 + 20); at 9/12 it is not playable
+        s = snap((9, 12), (56, 78), [5, 1, 5], [(9, 1, -4)], restriction={'RequiredAlcoholAddition': 20})
+        s['req_soul'] = 0
+        self.assertFalse(any(9 in l.cards for l in advisor.advise(s, depth=1)['all']))
+        s['trick_restriction'] = {}
+        self.assertTrue(any(9 in l.cards for l in advisor.advise(s, depth=1)['all']))
+
+    def test_soul_offset_lowers_requirements(self):
+        s = snap((8, 30), (30, 72), [1, 5, 5], [(5, 1, 10)])
+        s['req_soul'] = 0
+        self.assertFalse(any(5 in l.cards for l in advisor.advise(s, depth=1)['all']))
+        s['req_soul'] = -3
+        self.assertTrue(any(5 in l.cards for l in advisor.advise(s, depth=1)['all']))
+
     def test_card_after_cool_off_must_still_be_playable(self):
         # at 2 intoxication, Cool Off drops you to 0 and Heaven or Hell (needs 2) can no longer be played after it
         s = snap((2, 16), (66, 78), [5, 1, 5], [(3, 1, 2), (8, 1, 2)])

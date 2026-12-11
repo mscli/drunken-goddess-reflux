@@ -94,6 +94,12 @@ class Ctx:
         self.req_mult = tr.get('RequiredAlcoholMultiplier') or 1.0
         self.req_add = (tr.get('RequiredAlcoholAddition') or 0) + extra_req
         self.req_vs_fam = tr.get('bRequirePlayerAlcoholAtLeastBartender', False)
+        # souls that lower card requirements (e.g. -3), from the live progress read (state.LAST_PROGRESS)
+        self.req_soul = s.get('req_soul')
+        if self.req_soul is None:
+            pr = getattr(sys.modules.get('state'), 'LAST_PROGRESS', None) or {}
+            self.req_soul = sum(((pr.get(k) or {}).get('RequiredAlcoholOffset') or 0)
+                                for k in ('CachedPassiveTotals', 'ActiveRoundTotals'))
         self.lock_first = tr.get('bLockToFirstUsedSkillItemID', False)
         self.trick_cost = (tr.get('TrickUseCoinCost') or 0) * (s.get('coin_use_mult') or 1)
         self.ranks = s.get('ranks') or {}
@@ -147,7 +153,8 @@ class Ctx:
     def need(self, q, mx, relative):
         """intoxication a card needs. Rule changes (Brain Fog +20) apply to every card, also to Pukey Kiss whose
         requirement is relative to your max (seen in game: max 12 - 4 + 20 = 28)"""
-        return ((mx + q) if relative else q) * self.req_mult + self.req_add
+        need = round(((mx + q) if relative else q) * self.req_mult) + self.req_add
+        return max(0, need + self.req_soul) if self.req_soul else need
 
     def usable(self, h, cur, mx, coins):
         if h['sealed'] or h['facedown']: return False
