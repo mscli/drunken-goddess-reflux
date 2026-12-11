@@ -281,6 +281,11 @@ class State:
         self._index = None
         out['AchievedEndingIDs'] = self.r.value_of(so, 'BCS_SaveGame', 'AchievedEndingIDs') if so else None
         out['EndingIDsReachedThisRun'] = self.r.value_of(so, 'BCS_SaveGame', 'EndingIDsReachedThisRun') if so else None
+        diff = self.r.value_of(so, 'BCS_SaveGame', 'Difficulty') if so else None
+        out['Difficulty'] = diff
+        diff = self.r.enum_label('EBCS_Difficulty', diff)
+        out['Difficulty'] = diff
+        out['hard'] = isinstance(diff, str) and 'hard' in diff.lower()
         return out
 
     def _obj_named(self, name):

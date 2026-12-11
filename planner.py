@@ -80,7 +80,8 @@ def rule_offer_advice(s, prog, k=None):
     if cost is None: return None
     mult = 1.0
     for v in (k.get('main_rule') or {}).values():
-        if v.get('_name') == 'DA_MainGameRule' and s.get('hard'): mult = v['HardModifiers']['FamRuleChangeCostMultiplier']
+        if v.get('_name') == 'DA_MainGameRule' and (s.get('hard') or prog.get('hard')):
+            mult = v['HardModifiers']['FamRuleChangeCostMultiplier']
     cost = cost * mult * (s.get('coin_use_mult') or 1)
 
     active = {a for a, m in s.get('fam_effects', [])}

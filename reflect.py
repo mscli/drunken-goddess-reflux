@@ -50,6 +50,15 @@ class Reflect:
                 if s: return s
         return ''
 
+    def enum_label(self, enum_name, value):
+        """display name of an enum value. On this build UEnum names are a packed FName list at +0x40 (low bit
+        tagged) in value order; value() keeps returning plain ints so existing data stays comparable."""
+        e = self.u.find(enum_name)
+        if not e or not isinstance(value, int): return value
+        base = self.p.u64(e + 0x40) & ~7
+        nm = self.u.fname(base + 8 * value) if base else None
+        return nm.split('::')[-1] if nm and nm.startswith(enum_name + '::') else value
+
     def enum_names(self, e):
         if e not in self.enum_cache:
             d, n = self.p.u64(e + 0x40), self.p.i32(e + 0x48)
