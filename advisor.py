@@ -248,7 +248,8 @@ class Line:
     def __init__(self, steps, outs, take, cards, ctx, est=False, mine=()):
         self.steps, self.take, self.cards, self.est = steps, take, cards, est
         # drinking a house special puts its card in your hand at the next draw (seen in every logged turn)
-        gain = tuple(c for c in (special_card(g.get('drink_id')) for g in mine) if c) if 9 not in cards else ()
+        # plus one random base card per glass (0 here; Check/Double-Fist/Cool Off by the game's draw weights)
+        gain = (tuple(c for c in (special_card(g.get('drink_id')) for g in mine) if c) + (0,) * len(mine)) if 9 not in cards else ()
         self.ev, self.p_win, self.p_bust = value(ctx, outs, tuple(cards), gain)
         self.outs, self.gain = outs, gain
         if ctx.cont: keep = 0   # with lookahead, what a card is worth next turn is part of the search
@@ -444,7 +445,13 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
         for c in used:
             for i, h in enumerate(left):
                 if h['id'] == c: del left[i]; break
-        left += [e for e in (card_entry(c) for c in gain) if e]
+        left += [e for e in (card_entry(c) for c in gain if c) if e]
+        tot = sum(p * _value_next(pc, pm, fc, used, left + extra) for p, extra in base_draws(left, gain.count(0)))
+        tot *= 0.97   # a win now beats the same win next turn
+        memo[key] = tot
+        return tot
+
+    def _value_next(pc, pm, fc, used, left):
         c2 = Ctx.__new__(Ctx); c2.__dict__.update(ctx0.__dict__)
         c2.P = dict(ctx0.P, cur=pc, max=pm); c2.F = dict(ctx0.F, cur=fc)
         c2.cont, c2.opened, c2.hand_ids = None, False, [h['id'] for h in left]
@@ -463,10 +470,31 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
                     G2 = [dict(g, abv=g['abv'] * k) if j == i else g for j, g in enumerate(G)]
                     ls += finishers(c2, G2, {a: b for a, b in have.items() if a != 4}, ['Blessing'], [4])
             tot += w * max(l.score for l in ls)
-        tot *= 0.97   # a win now beats the same win next turn
-        memo[key] = tot
         return tot
     return cont
+
+
+def base_draws(hand, n):
+    """[(prob, [card entries])] for n random base draws. Weights are the cards' RandomDrawRate (Check 70,
+    Double-Fist 20, Cool Off 10) times HandCountDrawDecay per copy already held (est. how decay applies).
+    A Check is worth nothing with the overlay, so only Double-Fist / Cool Off draws are branched."""
+    if n <= 0: return [(1.0, [])]
+    cards = (K or {}).get('cards') or {}
+
+    def w(cid):
+        d = cards.get(str(cid)) or {}
+        base = d.get('RandomDrawRate') or {1: 70, 2: 20, 3: 10}[cid]
+        return base * (d.get('HandCountDrawDecay') or 1.0) ** sum(1 for h in hand if h['id'] == cid)
+    ws = {c: w(c) for c in (1, 2, 3)}
+    tw = sum(ws.values()) or 1
+    one = [(ws[2] / tw, [2]), (ws[3] / tw, [3]), (ws[1] / tw, [])]
+    out = [(1.0, [])]
+    for _ in range(min(n, 2)):
+        out = [(p * q, a + b) for p, a in out for q, b in one]
+    merged = {}
+    for p, cs in out:
+        key = tuple(sorted(cs)); merged[key] = merged.get(key, 0) + p
+    return [(p, [card_entry(c) for c in key if card_entry(c)]) for key, p in merged.items()]
 
 
 def card_entry(cid):
