@@ -42,9 +42,14 @@ def best_move(s, prog, cool_off_used=0, n=40, k=6, budget=3.0, seed=7):
             st[0] += playout_value(g, r); st[1] += r == 'win'; st[2] += 1
         if time.time() - t0 > budget and i >= 8: break
     res = sorted(((l, stats[id(l)][1] / stats[id(l)][2], stats[id(l)][0] / stats[id(l)][2]) for l in pool), key=lambda x: -x[2])
-    best, w, v = res[0]
+    # playouts only overrule the solver's own ranking when the gap is bigger than their noise
+    # (~1/sqrt(n) of the win rates); otherwise the solver's best line stands
+    k_played = min(stats[id(l)][2] for l in pool)
+    noise = 1.5 * (max(res[0][1] * (1 - res[0][1]), 0.02) / max(k_played, 1)) ** 0.5
+    close = [x for x in res if x[2] >= res[0][2] - noise]
+    best, w, v = max(close, key=lambda x: x[0].score)
     notes = [n for n in a['notes'] if 'chance this finishes' not in n]
-    notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (f" (next best {res[1][1]:.0%})" if len(res) > 1 else ''))
+    notes.insert(0, f"wins {w:.0%} of simulated showdowns")
     a = dict(a, best=best, playouts=res, notes=notes)
     return a, res
 
