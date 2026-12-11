@@ -106,7 +106,7 @@ class Ctx:
         self.gauge = s.get('rule_gauge', 0)
         self.cont = None
         self.goal = s.get('goal')            # ending route goal (routes.py), None = just win
-        self.kiss_used = s.get('kiss_used', False)
+        self.kiss_used = s.get('kiss_done', s.get('kiss_used', False))   # read from the game when available
         self.opened = any(g.get('opened') for g in s.get('glasses', []))   # a revealed glass switches on her smart rules
         self.p_off = sum(b['value'] for b in s['player'].get('buffs', []) if is_offset(b))
         self.f_off = sum(b['value'] for b in s['fam'].get('buffs', []) if is_offset(b))
@@ -276,8 +276,7 @@ def value(ctx, outs, cards=(), gain=()):
         if won:
             v = 200 + (fc - ctx.fam_needed())   # overkill margin is a small bonus (coins)
             if g == 'overkill' and fc - ctx.F['max'] < OVERKILL_MARGIN: v = 90      # a plain win doesn't advance the route
-            if g == 'kiss' and not (ctx.kiss_used or 9 in cards): v = 120            # no Goddess Fragment from this win
-            if g == 'kiss_finish' and 9 not in cards: v = 80   # a win, but no Goddess Fragment: Level 3 not done
+            if g == 'kiss' and not (ctx.kiss_used or 9 in cards): v = 80             # a win, but no Goddess Fragment
             if g in ('lose', 'lose_overkill'): v = -100
         elif lost and fc >= ctx.F['max']:
             v = -60   # both bust in the same turn: the game calls it a draw (GA_MainGameState_BustBoth -> CS_Battle_Draw)
@@ -387,8 +386,8 @@ def _fresh(names):
 def default_goal(s):
     """what the showdown is for when no ending route is picked. Level 3 needs the Goddess Fragment to advance
     (DA_GameLevel_03.AdvanceCondition), and the game grants it when Femme is defeated BY Pukey Kiss
-    (DA_KeyItem_GoddessFragment.GrantOnFamDefeatedBy = Pukey Kiss): then only a win whose finishing turn
-    uses Pukey Kiss moves you on."""
+    (DA_KeyItem_GoddessFragment.GrantOnFamDefeatedBy = Pukey Kiss): any win in a showdown where a Pukey Kiss
+    took effect (KeyItemSpitOnWin checks the showdown's used-card list; a retry clears it)."""
     if s.get('goal'): return s['goal']
     pr = getattr(sys.modules.get('state'), 'LAST_PROGRESS', None) or {}
     k = K or {}
@@ -401,11 +400,11 @@ def default_goal(s):
         for item in ac.get('RequiredKeyItems') or []:
             ki = (k.get('key_items') or {}).get(str(item).split(' ')[0]) or {}
             if ki.get('KeyItemID') in owned: continue
-            if 'SkillItemV2_0009' in str(ki.get('GrantOnFamDefeatedBy')): return 'kiss_finish'
+            if 'SkillItemV2_0009' in str(ki.get('GrantOnFamDefeatedBy')): return 'kiss'
     return None
 
 
-GOAL_TEXT = {'kiss_finish': 'Goal: finish Femme in a turn where you play Pukey Kiss (Goddess Fragment - Level 3 needs it)'}
+GOAL_TEXT = {'kiss': 'Goal: win a showdown in which you play Pukey Kiss (any turn) - Goddess Fragment, Level 3 needs it'}
 
 
 PLAYOUTS = True   # judge the top moves by whole simulated showdowns (search.py)
@@ -681,7 +680,7 @@ def summary(s, adv):
     ctx = adv['ctx'] if adv else Ctx(s)
     lines = [f"You {P['cur']}/{P['max']}   Femme {F['cur']}/{F['max']} (needs {ctx.fam_needed() - F['cur']})"]
     g = default_goal(s)
-    if g in GOAL_TEXT: lines.append(GOAL_TEXT[g])
+    if g in GOAL_TEXT: lines.append(GOAL_TEXT[g] + ('  [Kiss done this showdown]' if s.get('kiss_done') else ''))
     rules = rule_list(s.get('fam_effects', []))
     if rules: lines.append('Rules: ' + ', '.join(rules))
     buffs = [f"{'Liver' if b['value'] < 0 else 'Buzz'} {b['value']:+d}" for b in P.get('buffs', [])

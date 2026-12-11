@@ -204,6 +204,11 @@ class State:
                 opened=bool(flags[0] & 1), known_player=bool(flags[1] & 1), known_fam=bool(flags[2] & 1),
                 loc=struct.unpack('<ddd', p.read(rc + O('SceneComponent', 'RelativeLocation'), 24)) if rc else None))
         s['glasses'] = glasses
+        # cards whose effect resolved in THIS showdown (MainGameSubsystem+0x2e0, cleared at every showdown start incl.
+        # a retry); a win with Pukey Kiss (9) in it grants the Goddess Fragment (KeyItemSpitOnWin, game code)
+        d, n = p.u64(sub + 0x2e0), p.i32(sub + 0x2e8)
+        s['used_tricks'] = [p.i32(d + 4 * i) for i in range(n)] if d and 0 < n < 64 else []
+        s['kiss_done'] = 9 in s['used_tricks']
         # before Lock In the three drinks sit on the shelf (DrinkDeck); Change/Lock In is decided here
         # the shelf screen: board empty, a fresh 3-drink deck, and this turn's PlayDrinkToBoard ability running
         # (the game makes a new instance of it every turn; live_all() finds the running one)

@@ -50,6 +50,7 @@ class Game:
         self.coins0 = s.get('coins', 0)
         self.turns = 0
         self.kiss_win = False
+        self.kiss_used = bool(s.get('kiss_done') or s.get('kiss_used'))
 
     # ---------- the board ----------
     def new_board(self):
@@ -89,13 +90,14 @@ class Game:
         self.turns += 1
         if won and lost: return 'draw'
         if won:
-            self.kiss_win = 9 in line.cards   # Femme defeated by Pukey Kiss: the Goddess Fragment
+            self.kiss_win = self.kiss_used or 9 in line.cards   # a Kiss this showdown: the Goddess Fragment
             return 'win'
         if lost: return 'draw' if fc >= s['fam']['max'] else 'loss'
         # Cool Off's max loss is permanent for the run; Femme's Blessing lowers max only for this showdown
         ctx0 = advisor.Ctx(s)
         if 3 in line.cards and pm < s['player']['max'] and not ctx0.blessing: self.perm_lost += s['player']['max'] - pm
         if 3 in line.cards: self.cool_off_used += line.cards.count(3)
+        if 9 in line.cards: self.kiss_used = True
         s['player'] = dict(s['player'], cur=pc, max=pm, glasses_drunk=(s['player'].get('glasses_drunk') or 0) + 1)
         s['fam'] = dict(s['fam'], cur=fc)
         ctx = advisor.Ctx(s)

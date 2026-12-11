@@ -14,7 +14,7 @@ def boards_for(s, prog):
 
 def playout_value(g, res):
     v = {'win': WIN, 'draw': DRAW, 'loss': LOSS}[res]
-    if res == 'win' and g.s.get('goal') == 'kiss_finish' and not g.kiss_win: v = 0.4   # won, but no Goddess Fragment
+    if res == 'win' and g.s.get('goal') == 'kiss' and not g.kiss_win: v = 0.4   # won, but no Goddess Fragment
     return v - MAX_POINT * g.perm_lost
 
 
@@ -51,7 +51,7 @@ def best_move(s, prog, cool_off_used=0, n=40, k=6, budget=3.0, seed=7):
     close = [x for x in res if x[2] >= res[0][2] - noise]
     best, w, v = max(close, key=lambda x: x[0].score)
     notes = [n for n in a['notes'] if 'chance this finishes' not in n]
-    notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (' (Kiss finish counts)' if s.get('goal') == 'kiss_finish' else ''))
+    notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (' (counting only Kiss wins)' if s.get('goal') == 'kiss' else ''))
     a = dict(a, best=best, playouts=res, notes=notes)
     return a, res
 

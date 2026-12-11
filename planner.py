@@ -269,7 +269,7 @@ def discard_advice(snap, prog):
     extra = len(hand) - limit
     if not limit or extra <= 0: return None
     keep = dict(advisor.CARD_KEEP)
-    if advisor.default_goal(snap) in ('kiss', 'kiss_finish'): keep[9] = 99   # a Pukey Kiss win is needed
+    if advisor.default_goal(snap) == 'kiss': keep[9] = 99   # a Pukey Kiss win is needed
     order = sorted(hand, key=lambda h: keep.get(advisor.card_id(h), 0.5))
     names = [advisor.card_name(advisor.card_id(h)) for h in order[:extra]]
     return f"> Discard {', '.join(names)} (hand {len(hand)}/{limit})"
