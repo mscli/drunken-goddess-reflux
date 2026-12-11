@@ -227,7 +227,9 @@ def change_advice(s, prog, adv, k=None):
     k = k or knowledge.load()
     avg_bonus = sum(pr * challenge_bonus(s, b, mult) for pr, b in board_odds(s, prog, k, mult))
     gain, w_lock, w_new = search.change_value(s, prog, cost, bonus, avg_bonus)
-    worth = gain > 0.01
+    # only when the gain beats the playouts' noise (~1.5 standard errors of a win-rate difference)
+    noise = 1.5 * ((w_lock * (1 - w_lock) + w_new * (1 - w_new)) / 60) ** 0.5
+    worth = gain > max(0.03, noise)
     what = 'free' if not cost else f'{cost} coins'
     return dict(worth=worth, gain=gain, cost=cost, bonus=bonus, w_lock=w_lock, w_new=w_new,
                 text=f"Change drinks ({what}): {'YES' if worth else 'no'} - win {w_new:.0%} vs {w_lock:.0%}")
