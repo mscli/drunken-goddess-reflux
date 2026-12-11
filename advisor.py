@@ -9,9 +9,6 @@ Femme's pick is exact: reimplemented from BCS_BartenderSelectGlassAlgorithmDataA
 import itertools, re, sys
 import knowledge
 
-# the playout planner's modules are not in the overlay's reload list: drop them so a reload of this module
-# also brings in their newest version
-for _m in ('search', 'game'): sys.modules.pop(_m, None)
 
 # ---------- names ----------
 CARD = {1: 'Check', 2: 'Double-Fist', 3: 'Cool Off', 4: "Demon's Blessing", 5: 'Bell of Confusion',
