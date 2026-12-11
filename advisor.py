@@ -1,10 +1,10 @@
 """Showdown solver. Given a live snapshot (state.py), it enumerates every legal line for this turn:
-cards to play first (Cool Off, Demon's Blessing, Heaven or Hell, Doping, Resetting Shot), then how the glasses
+cards to play first (Cool Off, Demon's Blessing, Heaven or Hell, Check, Doping), then how the glasses
 are taken (normal pick, Double-Fist, Bell of Confusion, Pukey Kiss, Breakthrough), and scores each line by an
 expectimax over Femme's pick and the next turn's random board.
 
 Exact (read from the game): glass values, card ranks and their numbers, active rules, buffs, requirement
-offsets, trick tax. Estimated (marked "est."): code is compiled), Breakthrough's pick order, Heaven or Hell timing at high ranks, Last Call reset.
+offsets, trick tax. Estimated (marked "est."): Heaven or Hell's coin flip, Femme's Blessing details.
 Femme's pick is exact: reimplemented from BCS_BartenderSelectGlassAlgorithmDataAsset::SelectGlass."""
 import itertools, re
 import knowledge
@@ -281,14 +281,15 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
     if 6 in have and len(G) >= 3:
         for i, g in enumerate(G):
             rem = G[:i] + G[i + 1:]
-            # est.: after a smash Femme picks first from the two left, you drink the other
+            # after a smash the player's pick is skipped: Femme picks first (her normal SelectGlass) and you get the other
+            # (GA_MainGameState_SelectGlassBartender hands the turn back to the player only if both haven't picked)
             fams = []
             outs = []
             for p, f in fam_pick(ctx, rem, []):
                 mine = [x for x in rem if x is not f]
                 outs += [(p * o[0],) + o[1:] for o in resolve(ctx, mine, [(1.0, [f])])]
             lines.append(Line(pre_steps + [f"Breakthrough: smash {POS[g['pos']]} ({fmt(g['abv'])})"],
-                              outs, None, pre_cards + [6], ctx, True))
+                              outs, None, pre_cards + [6], ctx, est))
     return lines
 
 
@@ -335,6 +336,9 @@ def advise(s, cool_off_used=0, extra_req=0, depth=2):
                            G2, minus(hv, 8), 8, lvl < 3)
         if 3 in hv and cool_off_used < 2:
             yield 'Cool Off', G, minus(hv, 3), 3, False
+        if 7 in hv:
+            n = (ctx.P.get('glasses_drunk') or 0)
+            if n: yield f"Doping ({n} Demon's Liver next draw, -{max(hv[7])} each per glass)", G, minus(hv, 7), 7, False
         if 1 in hv and not ctx.opened:
             yield 'Check any glass (makes Femme use her centre-glass rules)', G, minus(hv, 1), 1, False
 
@@ -395,6 +399,7 @@ def next_boards(s, ctx):
 def _continuation(s, ctx0, hand, coins, cool_off_used):
     """value of the state after this turn = expected best play on next turn's board (then the static leaf)"""
     boards = next_boards(s, ctx0)
+    have0 = playable(ctx0, hand, ctx0.P['cur'], ctx0.P['max'], coins)
     memo = {}
     gauge_max = 3
     for v in ((K or {}).get('main_rule') or {}).values():
@@ -411,6 +416,8 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
         c2 = Ctx.__new__(Ctx); c2.__dict__.update(ctx0.__dict__)
         c2.P = dict(ctx0.P, cur=pc, max=pm); c2.F = dict(ctx0.F, cur=fc)
         c2.cont, c2.opened, c2.hand_ids = None, False, [h['id'] for h in left]
+        if 7 in used and 7 in have0:   # Doping: one Demon's Liver per glass drunk so far, each -level per glass
+            c2.p_off = ctx0.p_off - max(have0[7]) * ((ctx0.P.get('glasses_drunk') or 0) + 1)
         have = playable(c2, left, pc, pm, coins - ctx0.trick_cost * len(used))
         tot = 0.0
         for w, vals in boards:
