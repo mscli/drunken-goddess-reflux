@@ -20,7 +20,8 @@ def starts(maxes=(16, 22, 29, 36)):
         if d['turn'] == 0 and len(d['glasses']) == 3 and not any(g['selected_by'] for g in d['glasses']) \
                 and d['round'] not in seen and d['fam']['max'] > 50:
             seen.add(d['round']); out.append(dict(d, ranks=RANKS))
-    return [dict(d, player=dict(d['player'], max=m)) for d in out[-2:] for m in maxes]
+    goal = os.environ.get('DGR_GOAL') or None
+    return [dict(d, player=dict(d['player'], max=m), goal=goal) for d in out[-2:] for m in maxes]
 
 
 def score(sts, n, seed=1):
@@ -39,7 +40,9 @@ if __name__ == '__main__':
     rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 2
     sts = starts()
     print('starts', len(sts), flush=True)
+    only = os.environ.get('DGR_PARAMS')
     params = [('T', k) for k in advisor.TUNE] + [('K', c) for c in (2, 3, 4, 5, 6, 8, 9)]
+    if only: params = [p for p in params if str(p[1]) in only.split(',')]
     get = lambda p: advisor.TUNE[p[1]] if p[0] == 'T' else advisor.CARD_KEEP[p[1]]
     def put(p, v):
         if p[0] == 'T': advisor.TUNE[p[1]] = v
@@ -49,7 +52,7 @@ if __name__ == '__main__':
     for r in range(rounds):
         for p in params:
             v0 = get(p)
-            for f in (0.0, 0.5, 2.0) if v0 else (1.0, 5.0):
+            for f in (0.0, 0.5, 2.0) if v0 else (1.0, 5.0, 20.0):
                 v = v0 * f if v0 else f
                 put(p, v)
                 sc, w = score(sts, n)

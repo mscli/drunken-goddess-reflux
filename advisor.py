@@ -249,10 +249,10 @@ def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
 
 
 # weights of the turn policy's position score; tuned by self-play over whole simulated showdowns (tools/tune.py)
-TUNE = dict(lam_k=0.5, lam_lo=0.5, lam_hi=1.0, edge=6.0, last=40.0, keep=0.0)   # self-play: 43% -> 65% wins
+TUNE = dict(lam_k=0.5, lam_lo=0.5, lam_hi=1.0, edge=6.0, last=40.0, keep=0.0, kiss=0.0, kiss_gap=0.0)   # self-play: 43% -> 65% wins
 
 
-def leaf(ctx, pc, pm, fc):
+def leaf(ctx, pc, pm, fc, cards=()):
     """heuristic value of a non-terminal state, in Femme-points (higher is better for you)"""
     T = TUNE
     f_room = ctx.fam_needed() - fc
@@ -263,7 +263,13 @@ def leaf(ctx, pc, pm, fc):
     danger = -lam * min(p_room, max(f_room, 5))
     if p_room <= strong: danger += (strong + 1 - p_room) * T['edge']
     if p_room <= 1: danger += T['last']
-    return -f_room - danger
+    v = -f_room - danger
+    # Goddess Fragment goal: with Pukey Kiss in hand and not played yet this showdown, being in its range
+    # (current >= its requirement) lets you play it next turn; tuned by self-play
+    if ctx.goal == 'kiss' and not ctx.kiss_used and 9 not in cards and 9 in getattr(ctx, 'hand_ids', ()) and (T['kiss'] or T['kiss_gap']):
+        gap = ctx.need(-4, pm, True) - pc
+        v += T['kiss'] if gap <= 0 else -T['kiss_gap'] * gap
+    return v
 
 
 def trip_death_chance():
@@ -290,7 +296,7 @@ def value(ctx, outs, cards=(), gain=()):
             if pc - pm >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
             if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
         elif ctx.cont: v = ctx.cont(pc, pm, fc, cards, gain)
-        else: v = leaf(ctx, pc, pm, fc)
+        else: v = leaf(ctx, pc, pm, fc, cards)
         ev += prob * v; pw += prob * won; pl += prob * lost
     return ev, pw, pl
 
@@ -525,6 +531,10 @@ def playable(ctx, hand, cur, mx, coins):
         if ctx.trick_cost and coins < ctx.trick_cost * (len(sum(have.values(), [])) + 1): continue
         if ctx.req_vs_fam and cur < ctx.F['cur']: continue
         lvl = ctx.level(h, cur, mx)
+        if h.get('game_ready') is not None and cur == h.get('ready_at'):
+            # the game's own list says whether the card can be played now (state.py reads it while you pick cards)
+            if not h['game_ready']: continue
+            lvl = lvl or 1
         if lvl: have.setdefault(h['id'], []).append(lvl)
     return have
 
