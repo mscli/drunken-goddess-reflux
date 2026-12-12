@@ -243,6 +243,11 @@ class Game:
         base = override if override and override > 0 else gl.get('RerollCostBase', CHANGE_COINS)
         return base * (self.s.get('coin_use_mult') or 1) * advisor.hard_mult(self.s, 'DrinkRerollCostMultiplier')
 
+    def free_changes(self):
+        """Changes a turn gives for free: the first one (GetRerollCost) plus the souls' bonus"""
+        return 1 + int(((self.prog.get('CachedPassiveTotals') or {}).get('FreeChangeCountBonus') or 0)
+                       + ((self.prog.get('ActiveRoundTotals') or {}).get('FreeChangeCountBonus') or 0))
+
     def choose_board(self):
         """Lock In or Change, like a good player: keep a set only when it beats what the Changes left can expect.
         The first Change of a turn is free (GetRerollCost) and souls add free ones; later ones cost
@@ -250,8 +255,7 @@ class Game:
         glasses (the old rule) kept 5 / 5 / 5 at a max of 10: from the player's low-max showdowns it won 29%,
         this rule 54% (the player won 5 of those 7)."""
         s = self.s
-        free = 1 + int(((self.prog.get('CachedPassiveTotals') or {}).get('FreeChangeCountBonus') or 0)
-                       + ((self.prog.get('ActiveRoundTotals') or {}).get('FreeChangeCountBonus') or 0))
+        free = self.free_changes()
         base = self.change_base()
         used = s.pop('changes_used', 0)
         n = max(0, free + PAID_CHANGES - used)
@@ -405,45 +409,58 @@ class Game:
     def draw_base(self, hand):
         return self.rng.choices((1, 2, 3), weights=advisor.draw_weights(hand))[0]
 
-    def random_rule(self):
-        """Femme's rule offer, as the game's SelectRandomFamSkillItem picks it (read from its code):
+    def rule_sources(self):
+        """(pairs, single rules, chance of a pair) Femme's offer is drawn from, as the game's SelectRandomFamSkillItem
+        builds them (read from its code):
         - a rule is eligible if enabled, its required drinks / number of unlocked specials are met, and Femme is
           at or above its RequiredFamAlcoholPercent (Astaquila: drink 120 - unlocked with the Goddess Fragment - and 50%)
         - a pair is offered with chance FamSkillComboBaseChance x her cur/max (pairs come late in a showdown)
-        - weights x WeightScaling: 0 = 1, 1 = her cur/max, 2 = a boost once she is at half her max (x2 est.)"""
-        k = _k_cache()
+        - weights x WeightScaling: 0 = 1, 1 = her cur/max, 2 = a boost once she is at half her max (x2 est.)
+        Each source is [(abilities, weight)]."""
+        k = _k()
         gl = self.level_data()
-        if not gl: return []
+        if not gl: return [], [], 0.0
         fc, fm = self.s['fam']['cur'], self.s['fam']['max']
         ratio = min(max(fc / fm, 0.0), 1.0) if fm > 0 else 0.0
-        unl = set((self.prog or {}).get('UnlockedDrinks') or [])
-        n_spec = sum(1 for x in unl if x in _SPECIAL_DRINKS)
-        ok_cache = {}
-
-        def ok(a):
-            v = ok_cache.get(a)
-            if v is None:
-                v = ok_cache[a] = rule_ok(a, self.prog, self.s, unl, n_spec)
-            return v
+        ok = lambda a: rule_ok(a, self.prog, self.s)
 
         def scale(mode):
             return 1.0 if not mode else ratio if mode == 1 else (2.0 if fm > 0 and 2 * fc >= fm else 1.0)
-        pool = [((x['SkillItem'],), x['Weight'] * scale(x.get('WeightScaling'))) for x in gl.get('FamSkillItems') or []
+
+        def abilities(assets):
+            out = []
+            for a in assets:
+                ab = _RULE_ABILITIES.get(a)
+                if ab is None:
+                    ab = _RULE_ABILITIES[a] = planner.rule_abilities(k, a)
+                out.extend(ab)
+            return out
+        pool = [(abilities((x['SkillItem'],)), x['Weight'] * scale(x.get('WeightScaling'))) for x in gl.get('FamSkillItems') or []
                 if ok(x['SkillItem'])]
-        combos = [((x['SkillItem'], x['PartnerSkillItem']), x['Weight'] * scale(x.get('WeightScaling')))
+        combos = [(abilities((x['SkillItem'], x['PartnerSkillItem'])), x['Weight'] * scale(x.get('WeightScaling')))
                   for x in gl.get('FamSkillCombos') or [] if not x.get('bRandomPair') and ok(x['SkillItem']) and ok(x['PartnerSkillItem'])]
         pool = [(a, w) for a, w in pool if w > 0]; combos = [(a, w) for a, w in combos if w > 0]
         cc = min(max(gl.get('FamSkillComboBaseChance') or 0, 0.0), 1.0) * ratio
+        return combos, pool, cc
+
+    def rule_offers(self):
+        """Femme's offer distribution [(probability, abilities)]; an empty ability list is 'no rule'"""
+        combos, pool, cc = self.rule_sources()
+        out = []
+        for src, share in ((combos, cc if combos else 0.0), (pool, 1 - cc if combos else 1.0)):
+            if share <= 0: continue
+            tw = sum(w for a, w in src)
+            if tw <= 0: out.append((share, [])); continue
+            out += [(share * w / tw, a) for a, w in src]
+        return out
+
+    def random_rule(self):
+        """one offer: the pair roll (only when pairs exist), then a weighted pick (the random stream is fixed by
+        tests/test_determinism.py and scripted by endgame.py)"""
+        combos, pool, cc = self.rule_sources()
         src = combos if combos and self.rng.random() < cc else pool
         if not src: return []
-        assets = self.rng.choices([a for a, w in src], weights=[w for a, w in src])[0]
-        out = []
-        for a in assets:
-            ab = _RULE_ABILITIES.get(a)
-            if ab is None:
-                ab = _RULE_ABILITIES[a] = planner.rule_abilities(k, a)
-            out.extend(ab)
-        return out
+        return self.rng.choices([a for a, w in src], weights=[w for a, w in src])[0]
 
     def play(self):
         for _ in range(MAX_TURNS):
