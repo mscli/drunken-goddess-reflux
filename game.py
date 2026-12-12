@@ -6,7 +6,7 @@ The planner (planner.best_move) uses it to judge a move by how often whole showd
 of by a two-turn score."""
 import bisect, math, random
 import planner, sim
-import advisor, knowledge
+import advisor, knowledge, modes
 
 GAUGE_MAX = 3          # DA_MainGameRule.FamRuleGaugeMax: Femme adds a rule for one turn every third turn
 DISCARD_COINS = 20     # DA_MainGameRule.HandDiscardCoinPerCard
@@ -152,7 +152,23 @@ class Game:
         if not s.get('hand_limit_total'):
             self.s['hand_limit_total'] = (self.prog.get('BaseHandLimit') or s.get('hand_limit') or 0) + sum(
                 (self.prog.get(key) or {}).get('HandLimitBonus', 0) for key in ('CachedPassiveTotals', 'ActiveRoundTotals'))
-        self.s['hard'] = s.get('hard') or self.prog.get('hard')
+        if 'ranks' not in s and self.prog.get('SkillItemRanks'):
+            self.s['ranks'] = self.prog['SkillItemRanks']
+        if 'req_soul' not in s and self.prog:
+            req_off = sum(((self.prog.get(key) or {}).get('RequiredAlcoholOffset') or 0)
+                          for key in ('CachedPassiveTotals', 'ActiveRoundTotals'))
+            if req_off:
+                self.s['req_soul'] = req_off
+        art = self.prog.get('ActiveRoundTotals') or {}
+        if art.get('CoinGainedMultiplier') and art['CoinGainedMultiplier'] > 1 and not s.get('coin_gain_mult'):
+            self.s['coin_gain_mult'] = art['CoinGainedMultiplier']
+        if art.get('SpecialDrinkRateBoosts'):
+            dd = dict(self.s.get('drink_draw') or {})
+            if 'SpecialDrinkRateBoosts' not in dd:
+                dd['SpecialDrinkRateBoosts'] = list(art['SpecialDrinkRateBoosts'])
+                self.s['drink_draw'] = dd
+                self.board_limits = (sim.allowed_alcohols(self.s), dd)
+        self.s['hard'] = modes.is_hard(self.prog, s)
         self.rule_left = 1 if self.s['fam_effects'] else 0   # an active rule ends after this turn
         self.gauge = s.get('rule_gauge', 0) or 0
         self.overflow = s.get('rule_overflow', 0)
@@ -231,9 +247,9 @@ class Game:
         return advisor.plain_board_score(bc[0], b)
 
     def level_data(self):
-        _k_cache()
+        k = _k_cache()
         level = self.prog.get('CurrentGameLevel') or self.s.get('game_level')
-        return _GAME_LEVELS.get(level, {})
+        return _GAME_LEVELS.get(level) or modes.level_data(level, k)
 
     def change_base(self):
         gl = self.level_data()
@@ -420,8 +436,8 @@ class Game:
         - a pair is offered with chance FamSkillComboBaseChance x her cur/max (pairs come late in a showdown)
         - weights x WeightScaling: 0 = 1, 1 = her cur/max, 2 = a boost once she is at half her max (x2 est.)
         Each source is [(abilities, weight)]."""
-        k = _k()
-        gl = self.level_data()
+        k = _k_cache()
+        gl = modes.fam_rule_level_data(self.prog, k) if modes.is_challenge(self.prog, self.s) else self.level_data()
         if not gl: return [], [], 0.0
         fc, fm = self.s['fam']['cur'], self.s['fam']['max']
         ratio = min(max(fc / fm, 0.0), 1.0) if fm > 0 else 0.0

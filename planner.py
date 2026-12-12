@@ -3,7 +3,7 @@ change the rule Femme offers. Rule severities are estimates (marked est.); costs
 the game data (knowledge.json) and the live state."""
 
 import math
-import advisor, knowledge
+import advisor, knowledge, modes
 
 ABILITY_NAMES = {'MultiplyGlassAlcohol': 'Double/Triple', 'FamDrinkReducesAlcohol': "Demon's Decree",
                  'OverkillOnlyFinish': 'Last Call', 'PlayerMaxDownUnlessStronger': "Femme's Blessing",
@@ -23,7 +23,7 @@ def rule_abilities(k, asset):
                     a = e['FamAbilityClass'].split(' <')[0].replace('class ', '')
                     out.append((a.replace('BCS_FamSkillAbility_', '').replace('GA_FamSkillEffect_', '').removesuffix('_C'),
                                 e.get('EventMagnitude') or 0))
-    return out
+    return out or list(modes.FALLBACK_RULE_ABILITIES.get(asset, ()))
 
 
 def rule_name(k, asset):
@@ -70,8 +70,7 @@ def rule_offer_advice(s, prog, k=None):
     k = k or knowledge.load()
     offer, partner = s.get('offer') or (prog.get('LastSuggestedFamRule'), prog.get('LastSuggestedFamRulePartner'))
     if not offer: return None
-    level = prog.get('CurrentGameLevel')
-    gl = next((g for g in (k.get('game_levels') or {}).values() if g.get('LevelIndex') == level), None)
+    gl = modes.fam_rule_level_data(prog, k)
     if not gl: return None
     pool = [(x['SkillItem'], None, x['Weight'], x['ChangeCost']) for x in gl.get('FamSkillItems') or []]
     combos = [(x['SkillItem'], x['PartnerSkillItem'], x['Weight'], x['ChangeCost']) for x in gl.get('FamSkillCombos') or []
@@ -79,17 +78,15 @@ def rule_offer_advice(s, prog, k=None):
     single = {a: c for a, b, w, c in pool}
     if partner:
         # the game may list a pair in either order; a random pair has no listed price - every listed pair costs
-        # 0.7 x its two rules' prices (210 = 0.7 x 300, 280 = 0.7 x 400, 350 = 0.7 x 500)
+        # RandomFamSkillPairCostPercent (70%) of its two rules' prices
         cost = next((c for a, b, w, c in combos if {a, b} == {offer, partner}), None)
         if cost is None and offer in single and partner in single:
-            cost = round(0.7 * (single[offer] + single[partner]))
+            pct = (gl.get('RandomFamSkillPairCostPercent') or 70) / 100.0
+            cost = round(pct * (single[offer] + single[partner]))
     else:
         cost = single.get(offer)
     if cost is None: return None
-    mult = 1.0
-    for v in (k.get('main_rule') or {}).values():
-        if v.get('_name') == 'DA_MainGameRule' and (s.get('hard') or prog.get('hard')):
-            mult = v['HardModifiers']['FamRuleChangeCostMultiplier']
+    mult = modes.hard_modifiers(prog, s, k).get('FamRuleChangeCostMultiplier', 1.0)
     cost = math.floor(cost * mult * (s.get('coin_use_mult') or 1))
 
     active = {a for a, m in s.get('fam_effects', [])}
@@ -185,7 +182,15 @@ def slot_odds(k, unlocked_ids, strong, special_mult=1.0, modifier=None):
     per, lo = mr.get('SpecialDrinkRatePerKind', 10), mr.get('BaseDrinkMinRate', 60)
     if modifier.get('bIgnoreBaseDrinkMinRate'): lo = 0
     B = min(max(100 - len(spec) * per, lo), 100) if base else 0
-    w = {i: (mr.get('StrongSpecialDrinkWeight', 50) if strong else mr.get('WeakSpecialDrinkWeight', 50)) * special_mult
+    boosts = {}
+    for b in modifier.get('SpecialDrinkRateBoosts') or []:
+        if isinstance(b, dict) and b.get('Drink'):
+            did = str(b['Drink']).split(' ')[0].rsplit('_', 1)[-1]
+            if did.isdigit():
+                boosts[int(did)] = boosts.get(int(did), 1.0) * (b.get('RateMultiplier') or 1.0)
+        elif isinstance(b, (tuple, list)) and len(b) == 2:
+            boosts[int(b[0])] = boosts.get(int(b[0]), 1.0) * float(b[1])
+    w = {i: (mr.get('StrongSpecialDrinkWeight', 50) if strong else mr.get('WeakSpecialDrinkWeight', 50)) * special_mult * boosts.get(i, 1.0)
          for i in spec}
     tot = B + sum(w.values())
     if not tot: return {20 if strong else 10: 1.0}
@@ -227,9 +232,8 @@ def board_odds(s, prog, k, abv_mult=1):
     else:
         modifier = s.get('drink_draw') or {}
         mult = modifier.get('SpecialDrinkRateMultiplier', 1.0)
-        if prog.get('hard') or s.get('hard'):
-            mult *= next((v['HardModifiers'].get('SpecialDrinkRateMultiplier', 1) for v in k.get('main_rule', {}).values()
-                          if v.get('HardModifiers')), 1)
+        if modes.is_hard(prog, s):
+            mult *= modes.hard_modifiers(prog, s, k).get('SpecialDrinkRateMultiplier', 1.0)
         S, W = slot_odds(k, unl, True, mult, modifier), slot_odds(k, unl, False, mult, modifier)
     pats = next((v['DrinkDeckPatterns'] for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), None)         or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
             {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
@@ -278,7 +282,9 @@ def shelf_advice(snap, prog):
     glass value, not position."""
     board = [dict(d, mult=1.0, loc=(x, 0, 0), selected_by=None, opened=False, placed_by=None)
              for d, x in zip(snap['deck'], (-26, 0, 26))]
-    s2 = dict(snap, glasses=board)
+    s2 = dict(snap, glasses=board,
+              ranks=snap.get('ranks') or (prog or {}).get('SkillItemRanks') or {},
+              hard=modes.is_hard(prog, snap))
     vals = ' / '.join(str(d['alc']) for d in snap['deck'])
     quick = advisor.advise(s2, depth=1)
     ch = change_advice(s2, prog, quick) if quick else None
@@ -313,7 +319,7 @@ def discard_advice(snap, prog, use_search=True, budget=1.5):
     if not limit or extra <= 0: return None
     goal = advisor.default_goal(snap)
     if snap.get('player') and snap.get('fam'):
-        ctx = advisor.Ctx(dict(snap, goal=goal))
+        ctx = advisor.Ctx(dict(snap, goal=goal, ranks=snap.get('ranks') or prog.get('SkillItemRanks') or {}))
         kiss_keep = goal == 'kiss' and not ctx.kiss_used
         def keep_key(h):
             cid = advisor.card_id(h)

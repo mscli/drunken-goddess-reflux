@@ -371,7 +371,20 @@ class State:
             'CurrentGameLevel', 'CurrentRound', 'ClearedRound', 'CurrentLevelWinCount', 'CurrentCoins', 'CurrentLP',
             'CurrentMaxLP', 'CurrentPlayerLevel', 'CurrentTotalXP', 'CurrentAlcoholMax', 'PersistentAlcoholMaxBonus',
             'BaseHandLimit', 'CurrentSoulCapacity', 'CurrentSoulVariety', 'InitialActiveTrickCount',
-            'InitialActiveTrickCountBonus', 'SkillItemRanks', 'CurrentRunAlcoholConsumed', 'bStartNewGame')}
+            'InitialActiveTrickCountBonus', 'SkillItemRanks', 'CurrentRunAlcoholConsumed', 'bStartNewGame',
+            'bStartFromRetry', 'bIsMultipleOfTenRound')}
+        # Unreflected progression/mode flags (exact offsets from PlayerProgressSubsystem / MainGameSubsystem / SoulSubsystem)
+        out['bFamInRoom'] = self.flag(prog + 0x25c)
+        out['OneNightCount'] = self.p.i32(prog + 0x260)
+        out['ChallengeHighestInternalLevel'] = self.p.i32(prog + 0x1d8)
+        ch_l4_round = self.p.i32(prog + 0x1dc)
+        ch_l4_flag = self.flag(prog + 0x1e0)
+        out['IsChallengeLevel4Battle'] = (
+            (out.get('CurrentGameLevel') or 0) >= 5
+            and ch_l4_flag
+            and ch_l4_round == (out.get('CurrentLevelWinCount') or 0) + 1
+        )
+        out['bBarDrinkBonusPending'] = self.flag(sub + 0x668)
         out['UnlockedDrinks'] = [ref(x) for x in V(prog, P, 'UnlockedDrinks') or []]
         out['UnlockedSkillItems'] = [ref(x) for x in V(prog, P, 'UnlockedSkillItems') or []]
         if self.souls and self._valid(self.souls, 'BCS_SoulSubsystem'):
@@ -379,6 +392,7 @@ class State:
             for k in ('AcquiredSoulCounts', 'OwnedKeyItemIDs', 'EverAcquiredKeyItemIDs', 'PendingNextRoundSoulIDs',
                       'CachedPassiveTotals', 'ActiveRoundTotals'):
                 out[k] = V(self.souls, S, k, 1)
+            out['LevelAdvanceApproved'] = self.flag(self.souls + 0x31a)
         M = 'BCS_MainGameSubsystem'
         out['NextFamRule'] = ref(V(sub, M, 'PendingNextFamSkill'))
         out['LastSuggestedFamRule'] = ref(V(sub, M, 'LastSuggestedFamSkill'))
@@ -388,16 +402,18 @@ class State:
         out['Reroll'] = self.reroll()
         self._index = None
         out['Search'] = self.search()
+        if out['Search'] and out['Search'].get('bar_drink_used') is not None:
+            out['BarDrinkUsed'] = out['Search']['bar_drink_used']
         save = V(prog, P, 'SaveData')
         so = self._obj_named(save.split(' <')[0]) if isinstance(save, str) else 0
         self._index = None
         out['AchievedEndingIDs'] = self.r.value_of(so, 'BCS_SaveGame', 'AchievedEndingIDs') if so else None
         out['EndingIDsReachedThisRun'] = self.r.value_of(so, 'BCS_SaveGame', 'EndingIDsReachedThisRun') if so else None
         diff = self.r.value_of(so, 'BCS_SaveGame', 'Difficulty') if so else None
-        out['Difficulty'] = diff
         diff = self.r.enum_label('EBCS_Difficulty', diff)
         out['Difficulty'] = diff
-        out['hard'] = isinstance(diff, str) and 'hard' in diff.lower()
+        out['challenge'] = (out.get('CurrentGameLevel') or 0) >= 5
+        out['hard'] = (isinstance(diff, str) and 'hard' in diff.lower()) or out['challenge']
         global LAST_PROGRESS
         LAST_PROGRESS = out   # shared with the planner (unlocked drinks, hand limit) without passing it around
         return out
@@ -432,7 +448,8 @@ class State:
         cur = (V(ss, 'BCS_SearchModeSubsystem', 'CurrentInteractingObject') or '').split(' <')[0]
         return dict(assign=V(souls, 'BCS_SoulSubsystem', 'SearchAssignments', 1) if souls else None, interacting=cur,
                     won=V(ss, 'BCS_SearchModeSubsystem', 'bIsWon'), left=V(ss, 'BCS_SearchModeSubsystem', 'CurrentCanSearchCount'),
-                    max=V(ss, 'BCS_SearchModeSubsystem', 'MaxSearchCount'), spots=spots)
+                    max=V(ss, 'BCS_SearchModeSubsystem', 'MaxSearchCount'), bar_drink_used=self.flag(ss + 0x212),
+                    spots=spots)
 
 
 if __name__ == '__main__':
