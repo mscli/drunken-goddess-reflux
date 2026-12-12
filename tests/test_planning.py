@@ -30,7 +30,8 @@ class RuleOffers(unittest.TestCase):
         if not (knowledge.load().get('game_levels')): self.skipTest('needs knowledge.json from the game')
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from test_advisor import snap
-        s = snap((4, 24), (30, 72), [1, 1, 1], [(2, 1, 2), (3, 1, 2), (4, 1, 10), (5, 1, 10)]); s['coins'] = 999
+        # max 15: with a max of 24 the simulated player wins ~98% under any rule, so no swap is worth paying for
+        s = snap((4, 15), (30, 72), [1, 1, 1], [(2, 1, 2), (3, 1, 2), (4, 1, 10), (5, 1, 10)]); s['coins'] = 999
         s['offer'] = ('DA_FamSkillItem_0013', None)
         self.assertTrue(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
         s['offer'] = ('DA_FamSkillItem_0019', None); s['coins'] = 250   # Trick Tax: not worth 200 of your last coins

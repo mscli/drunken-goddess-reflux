@@ -116,15 +116,29 @@ def rule_value(s, prog, abilities, n=60, seed=13):
     return base_v - with_v, base_w, with_w
 
 
-def rule_swap_gain(s, prog, offer_ab, others, n=60, seed=17):
-    """win units gained by paying to swap Femme's offered rule for a random other one (others: [(abilities, weight)]).
-    Both sides play the next turn under a rule (it lasts one turn), then the rest of the showdown."""
+def rule_swap_gain(s, prog, offer_ab, others, n=400, seed=17, cost=0, budget=3.0):
+    """(win units gained by paying to swap Femme's offered rule for a random other one, win% keep, win% swap,
+    standard error of the gain). others: [(abilities, weight)]. Both sides play the next turn under a rule (it lasts
+    one turn), then the rest of the showdown, in pairs with the same random numbers; the swap side has the price
+    taken from its coins (coins buy Changes and Trick Tax cards later on)."""
     import sim
     s0 = dict(s, glasses=[], rule_gauge=0, fam_effects=[])
-    v_keep, w_keep = _runs(sim.with_rules(s0, offer_ab), prog, n, seed)
-
-    def swap(g, rng):
-        ab = rng.choices([a for a, w in others], weights=[w for a, w in others])[0]
+    keep = sim.with_rules(s0, offer_ab)
+    s1 = dict(s0, coins=max(0, s0.get('coins', 0) - cost))
+    boards = boards_for(s, prog)
+    hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
+    hl += ((prog or {}).get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0
+    diffs, wk, ws = [], 0, 0
+    t0 = time.time()
+    for i in range(n):
+        g = game.Game(dict(keep, hand_limit_total=hl), prog, rng=random.Random(seed * 100003 + i), boards=boards)
+        r = g.play(); vk = playout_value(g, r); wk += r == 'win'
+        g = game.Game(dict(s1, hand_limit_total=hl), prog, rng=random.Random(seed * 100003 + i), boards=boards)
+        ab = random.Random(seed * 7 + i).choices([a for a, w in others], weights=[w for a, w in others])[0]   # own dice: the pair shares the rest
         g.s.update(sim.with_rules(dict(g.s, fam_effects=[]), ab)); g.rule_left = 1
-    v_swap, w_swap = _runs(s0, prog, n, seed, setup=swap)
-    return v_swap - v_keep, w_keep, w_swap
+        r = g.play(); ws += r == 'win'
+        diffs.append(playout_value(g, r) - vk)
+        if time.time() - t0 > budget and len(diffs) >= 30: break
+    k = len(diffs); m = sum(diffs) / k
+    se = (sum((d - m) ** 2 for d in diffs) / max(1, k - 1) / k) ** 0.5
+    return m, wk / k, ws / k, se

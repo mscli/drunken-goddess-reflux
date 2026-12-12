@@ -10,6 +10,10 @@ import advisor, knowledge
 GAUGE_MAX = 3          # DA_MainGameRule.FamRuleGaugeMax: Femme adds a rule for one turn every third turn
 DISCARD_COINS = 20     # DA_MainGameRule.HandDiscardCoinPerCard
 MAX_TURNS = 40
+CHANGE_COINS = 30   # each Change after the free ones costs 30 more (GetRerollCost)
+PAID_CHANGES = 3
+COIN_RESERVE = 300   # coins kept back for rule swaps
+BAR_SAMPLES = 4
 
 
 def _k():
@@ -86,20 +90,39 @@ class Game:
         for g, x in zip(b, (-26, 0, 26)): g['loc'] = (x, 0, 0)
         return b
 
+    def board_score(self, b):
+        """how good a set is for this turn: the solver's best plain take (cards left out to keep playouts fast)"""
+        s = self.s
+        a = advisor._advise(dict(s, glasses=b, hand=[], cool_off_used=self.cool_off_used), self.cool_off_used, depth=1)
+        return a['best'].score if a else -1e18
+
+    def choose_board(self):
+        """Lock In or Change, like a good player: keep a set only when it beats what the Changes left can expect.
+        The first Change of a turn is free (GetRerollCost) and souls add free ones; later ones cost
+        CHANGE_COINS more each and are bought while coins stay above COIN_RESERVE. Keeping any set with two strong
+        glasses (the old rule) kept 5 / 5 / 5 at a max of 10: from the player's low-max showdowns it won 29%,
+        this rule 54% (the player won 5 of those 7)."""
+        s = self.s
+        free = 1 + int(((self.prog.get('CachedPassiveTotals') or {}).get('FreeChangeCountBonus') or 0)
+                       + ((self.prog.get('ActiveRoundTotals') or {}).get('FreeChangeCountBonus') or 0))
+        n = free + PAID_CHANGES
+        sample = [self.board_score(self.new_board()) for _ in range(BAR_SAMPLES)]
+        bars = [-1e18]   # bars[r]: what a set is worth with r Changes left (optimal stopping on the sample)
+        for _ in range(n): bars.append(sum(max(x, bars[-1]) for x in sample) / len(sample))
+        s['glasses'] = self.new_board()
+        for k in range(1, n + 1):
+            if self.board_score(s['glasses']) >= bars[n - k + 1]: break
+            cost = max(k - free, 0) * CHANGE_COINS
+            if cost and s.get('coins', 0) - cost < COIN_RESERVE: break
+            s['coins'] = s.get('coins', 0) - cost
+            s['glasses'] = self.new_board()
+
     # ---------- one turn ----------
     def turn(self):
         """plays one turn; returns None to continue or the result ('win' / 'loss' / 'draw')"""
         s = self.s
         if len([g for g in s['glasses'] if not g.get('selected_by')]) < 3:
-            s['glasses'] = self.new_board()
-            # the first Change of a turn is free (GetRerollCost) and souls add free ones: like a player, use them on
-            # a set with fewer than two strong glasses (the log check showed this closes most of the gap to reality)
-            strong = 4 * advisor.Ctx(s).abv_mult
-            free = 1 + int(((self.prog.get('CachedPassiveTotals') or {}).get('FreeChangeCountBonus') or 0)
-                           + ((self.prog.get('ActiveRoundTotals') or {}).get('FreeChangeCountBonus') or 0))
-            for _ in range(free):   # every free Change of the turn (souls add more), like the player does
-                if sum(1 for x in s['glasses'] if x['alc'] >= strong) >= 2: break
-                s['glasses'] = self.new_board()
+            self.choose_board()
         base = [b for b in s['player'].get('buffs', []) if b.get('source') != 'doping']
         s['player'] = dict(s['player'], buffs=base + [{'effect': 'OffsetAlcoholResult', 'value': -v, 'source': 'doping'}
                                                        for v, n in self.livers if n > 0])

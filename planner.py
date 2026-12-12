@@ -102,10 +102,11 @@ def rule_offer_advice(s, prog, k=None):
     others = [(rule_abilities(k, a), w) for a, b, w, c in pool if a not in (offer, partner) and game.rule_ok(a, prog, s)]
     others = [(ab, w) for ab, w in others if ab]
     offer_ab = rule_abilities(k, offer) + (rule_abilities(k, partner) if partner else [])
-    gain, w_keep, w_swap = search.rule_swap_gain(s, prog, offer_ab, others) if others else (0.0, 0, 0)
+    gain, w_keep, w_swap, se = search.rule_swap_gain(s, prog, offer_ab, others, cost=cost) if others else (0.0, 0, 0, 0)
     name = rule_name(k, offer) + (' + ' + rule_name(k, partner) if partner else '')
     coins = s.get('coins', 0)
-    worth = coins >= cost and gain > cost * search.coin_worth(coins)
+    noise = 1.5 * se   # only when the gain beats the playouts' noise, like Change
+    worth = coins >= cost and gain > cost * search.coin_worth(coins) + noise
     return dict(name=name, cost=cost, worth=worth, gain=gain,
                 text=(f"Femme offers {name}: pay {cost:g} coins to swap it for another rule" if worth
                       else f"Femme offers {name}: accept it (swapping costs {cost:g}, not worth it)"))
