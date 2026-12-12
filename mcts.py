@@ -58,17 +58,23 @@ class Arm:
         return self.term_win + sum(p * n.wins / len(n.vals) for p, n in self.nodes if n.vals)
 
 
-def _forced(line, out):
+def _forced(line, out, index):
     """the line with one outcome made certain (game.Game.apply then plays exactly that outcome)"""
     m = advisor.Line.__new__(advisor.Line)
-    m.__dict__.update(line.__dict__)
+    m.__dict__.update(advisor.outcome_line(line, index).__dict__)
+    m.fam_counts = (line.fam_counts[index],)
     m.outs = [(1.0,) + tuple(out[1:])]
     return m
 
 
 def sig(line):
     """lines with the same cards, draws and outcomes are the same move"""
-    return tuple(sorted(line.cards)), tuple(line.gain), tuple(sorted(tuple(o) for o in line.outs))
+    return tuple(sorted((_state(advisor.outcome_line(line, i)), line.fam_counts[i], tuple(o))
+                        for i, o in enumerate(line.outs)))
+
+
+def _state(line):
+    return (tuple(line.cards), tuple(line.gain), line.perm_lost, line.livers, line.bonus_chance)
 
 
 def z_many(z, k):
@@ -116,15 +122,15 @@ def best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0
         if sg in by_sig: continue
         arm = by_sig[sg] = Arm(l)
         arms.append(arm)
-        for o in l.outs:
+        for i, o in enumerate(l.outs):
             if o[0] <= 0: continue
-            f = _forced(l, o)
+            f = _forced(l, o, i)
             if o[4] or o[5]:   # won or lost this turn: no playout needed
                 g = new_game(0)
                 r = g.apply(f)
                 arm.term += o[0] * search.playout_value(g, r); arm.term_win += o[0] * (r == 'win')
                 continue
-            key = (tuple(o[1:4]),) + sg[:2]
+            key = (tuple(o[1:4]), f.fam_counts, _state(f))
             nd = nodes.get(key) or nodes.setdefault(key, Node(f, len(arms)))
             arm.nodes.append((o[0], nd))
     # near your max the best Cool Off line is always in the first round, as in search.flat_move: its permanent max

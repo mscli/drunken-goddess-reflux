@@ -3,9 +3,25 @@
 effects the game uses (Brain Fog +20 card requirement, Trick Tax 100 coins per card, Sudden Death / Armageddon
 drink limits, Double/Triple ABV, Demon's Decree, Last Call, Astaquila halving her intoxication)."""
 import random
-import advisor
 
 DECK_LIMITS = {'SuddenDeath': [5, 9], 'Armageddon': [-3, 9]}
+
+
+def allowed_alcohols(s):
+    allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols')
+    if allowed: return allowed
+    for name, _ in s.get('fam_effects') or []:
+        key = name.removesuffix('_C').split('_')[-1]
+        if key in DECK_LIMITS: return DECK_LIMITS[key]
+    return []
+
+
+def expired(s):
+    """Remove this turn's modifiers before the next offer."""
+    if not s.get('fam_effects'): return s
+    fam = dict(s['fam'], buffs=[b for b in s['fam'].get('buffs', []) if 'OverkillOnly' not in b['effect']])
+    return dict(s, fam=fam, fam_effects=[], trick_restriction={}, drink_draw={}, coin_use_mult=1,
+                first_used_trick=-1)
 
 
 def with_rules(s, abilities):
@@ -14,7 +30,8 @@ def with_rules(s, abilities):
               trick_restriction=dict(s.get('trick_restriction') or {}), drink_draw=dict(s.get('drink_draw') or {}),
               fam=dict(s['fam']), hand=list(s['hand']))
     for a, m in abilities:
-        if a == 'BrainFog': s2['trick_restriction']['RequiredAlcoholAddition'] = (s2['trick_restriction'].get('RequiredAlcoholAddition') or 0) + 20
+        if a == 'MultiplyCostCoin': s2['coin_use_mult'] = m
+        elif a == 'BrainFog': s2['trick_restriction']['RequiredAlcoholAddition'] = (s2['trick_restriction'].get('RequiredAlcoholAddition') or 0) + 20
         elif a == 'TrickTax': s2['trick_restriction']['TrickUseCoinCost'] = 100
         elif a in DECK_LIMITS: s2['drink_draw']['AllowedAlcohols'] = DECK_LIMITS[a]
         elif a in ('Astakila', 'HalveFamAlcoholAstequila'): s2['fam']['cur'] = s2['fam']['cur'] // 2
@@ -25,35 +42,11 @@ def with_rules(s, abilities):
 
 def play(s, rng, max_turns=30):
     """one showdown from s with the solver playing; returns (won, turns)"""
-    s = dict(s, player=dict(s['player']), fam=dict(s['fam']), hand=list(s['hand']))
+    import game
+    g = game.Game(dict(s, glasses=[]), rng=rng)
     for turn in range(1, max_turns + 1):
-        ctx = advisor.Ctx(s)
-        boards = advisor.next_boards(s, ctx)
-        r, acc = rng.random(), 0.0
-        vals = boards[-1][1]
-        for w, v in boards:
-            acc += w
-            if r <= acc: vals = v; break
-        rng.shuffle(vals := list(vals))
-        s['glasses'] = [dict(alc=v, mult=1.0, drink_id=0, loc=(x, 0, 0), selected_by=None, opened=False, placed_by=None)
-                        for v, x in zip(vals, (-26, 0, 26))]
-        a = advisor.advise(s, depth=1)
-        if not a: return False, turn
-        line = a['best']
-        r, acc = rng.random(), 0.0
-        out = line.outs[-1]
-        for o in line.outs:
-            acc += o[0]
-            if r <= acc: out = o; break
-        _, pc, pm, fc, won, lost = out
-        if won: return True, turn
-        if lost: return False, turn
-        s['player'].update(cur=pc, max=pm); s['fam'].update(cur=fc)
-        for c in line.cards:
-            for i, h in enumerate(s['hand']):
-                if advisor.card_id(h) == c: del s['hand'][i]; break
-        if 9 in line.cards: s['hand'] = []
-        s['coins'] = s.get('coins', 0) - advisor.Ctx(s).trick_cost * len(line.cards)
+        result = g.turn()
+        if result: return result == 'win', turn
     return False, max_turns
 
 

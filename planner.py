@@ -2,6 +2,7 @@
 change the rule Femme offers. Rule severities are estimates (marked est.); costs and the rule pool come from
 the game data (knowledge.json) and the live state."""
 
+import math
 import advisor, knowledge
 
 ABILITY_NAMES = {'MultiplyGlassAlcohol': 'Double/Triple', 'FamDrinkReducesAlcohol': "Demon's Decree",
@@ -89,7 +90,7 @@ def rule_offer_advice(s, prog, k=None):
     for v in (k.get('main_rule') or {}).values():
         if v.get('_name') == 'DA_MainGameRule' and (s.get('hard') or prog.get('hard')):
             mult = v['HardModifiers']['FamRuleChangeCostMultiplier']
-    cost = cost * mult * (s.get('coin_use_mult') or 1)
+    cost = math.floor(cost * mult * (s.get('coin_use_mult') or 1))
 
     active = {a for a, m in s.get('fam_effects', [])}
     if all(a in active for a, m in rule_abilities(k, offer) + (rule_abilities(k, partner) if partner else [])):
@@ -139,28 +140,34 @@ def random_board(prog, k, rng, abv_mult=1):
 def challenge_bonus(s, board, abv_mult=1):
     """Coins the shelf set pays (Challenge Bonus), from the game's CalcDrinkDeckBonus: (sum of ABV + 5 per house
     special) x 1.5 if two glasses share an ABV / x2 if all three do (truncated), then the coin multiplier."""
-    import math
     from collections import Counter
     special = sum(1 for g in board if g.get('drink_id', 0) not in (0, 10, 20, 30, 40))
     same = max(Counter(g['alc'] for g in board).values()) if board else 1
     total = sum(g['alc'] for g in board) + 5 * special
     total = int(total * 1.5) if same == 2 else total * 2 if same == 3 else total
-    eff = dict((c, m) for c, m in s.get('fam_effects', []))
-    cm = eff.get('MultiplyCostCoin') or s.get('coin_gain_mult') or 1
-    return math.floor(total * cm)
+    return math.floor(max(0, total) * gain_multiplier(s))
 
 
-def slot_odds(k, unlocked_ids, strong, special_mult=1.0):
+def gain_multiplier(s):
+    mult = next((m for c, m in s.get('fam_effects', []) if c.endswith('MultiplyCostCoin')), 1)
+    return (s.get('coin_gain_mult') or 1) * (mult or 1)
+
+
+def slot_odds(k, unlocked_ids, strong, special_mult=1.0, modifier=None):
     """{drink id: probability} for one shelf glass of a strength class - the game's SetupDrinkDeck / PickDrink
     (read from its code): plain drinks weigh max(100 - 10 x specials, 60) together, each house special 50,
     then the transform rules (Hellmouth -> Water 30%, -> Hellspirytus 100%, first success wins)."""
     mr = next((v for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), {})
     drinks = {d['DrinkID']: d for d in (k.get('drinks') or {}).values() if 'DrinkID' in d}
-    cls = [i for i in unlocked_ids if i in drinks and not drinks[i].get('bDrawOnlyByTransform')
+    modifier = modifier or {}
+    temporary = {int(x.split(' ')[0].split('_')[-1]) for x in modifier.get('TemporarilyDrawableDrinks') or []
+                 if isinstance(x, str) and x.split(' ')[0].split('_')[-1].isdigit()}
+    cls = [i for i in sorted(set(unlocked_ids) | temporary) if i in drinks and drinks[i].get('bIsEnabled', True) and (i in temporary or not drinks[i].get('bDrawOnlyByTransform'))
            and (drinks[i]['Alcohol'] >= 4) == strong]
     base = [i for i in cls if not drinks[i].get('bIsSpecial')]
     spec = sorted({i for i in cls if drinks[i].get('bIsSpecial')})
     per, lo = mr.get('SpecialDrinkRatePerKind', 10), mr.get('BaseDrinkMinRate', 60)
+    if modifier.get('bIgnoreBaseDrinkMinRate'): lo = 0
     B = min(max(100 - len(spec) * per, lo), 100) if base else 0
     w = {i: (mr.get('StrongSpecialDrinkWeight', 50) if strong else mr.get('WeakSpecialDrinkWeight', 50)) * special_mult
          for i in spec}
@@ -172,7 +179,8 @@ def slot_odds(k, unlocked_ids, strong, special_mult=1.0):
     res = {}
     for i, pr in out.items():
         left = 1.0
-        for t in mr.get('DrinkTransformRules') or []:
+        for t in (modifier.get('AdditionalTransformRules') or []) + (mr.get('DrinkTransformRules') or []):
+            if not isinstance(t, dict) or not t.get('SourceDrink') or not t.get('TargetDrink'): continue
             src = int(str(t.get('SourceDrink', '')).split('_')[-1].split(' ')[0] or 0)
             tgt = int(str(t.get('TargetDrink', '')).split('_')[-1].split(' ')[0] or 0)
             if src == i and (tgt in unlocked_ids or not t.get('bRequireTargetUnlocked')):
@@ -189,21 +197,24 @@ def board_odds(s, prog, k, abv_mult=1):
     import itertools
     drinks = {d['DrinkID']: d for d in (k.get('drinks') or {}).values() if 'DrinkID' in d}
     unl = [int(x.split('_')[-1]) for x in (prog.get('UnlockedDrinks') or []) if x.split('_')[-1].isdigit()] or [10, 20]
-    allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols') or []
-    if not allowed:   # the live list reads empty during Armageddon / Sudden Death: take the limits from the active rule
-        import sim
-        eff = {a.split('_')[-1].removesuffix('_C') for a, m in s.get('fam_effects', [])}
-        allowed = next((v for k_, v in sim.DECK_LIMITS.items() if k_ in eff), [])
+    import sim
+    allowed = sim.allowed_alcohols(s)
     if allowed:   # rule-limited drinks: Water / Hellspirytus style sets (est. 50/50 per glass among allowed)
         # strong slots of the set pattern take the strong allowed drink (Hellspirytus 9), weak slots the weak one
         # (Water -3): logged Armageddon sets were always 2+1 mixes, as the 45/45 patterns give
-        opts = [i for i, d in drinks.items() if d['Alcohol'] in allowed] or [10]
+        opts = [i for i, d in drinks.items() if d['Alcohol'] in allowed and d.get('bIsEnabled', True)
+                and (i in unl or i in (30, 40))]
+        if not opts: opts = [10]
         so = [i for i in opts if drinks[i]['Alcohol'] >= 4] or opts
         wo = [i for i in opts if drinks[i]['Alcohol'] < 4] or opts
         S, W = {i: 1 / len(so) for i in so}, {i: 1 / len(wo) for i in wo}
     else:
-        mult = (s.get('drink_draw') or {}).get('SpecialDrinkRateMultiplier') or 1.0
-        S, W = slot_odds(k, unl, True, mult), slot_odds(k, unl, False, mult)
+        modifier = s.get('drink_draw') or {}
+        mult = modifier.get('SpecialDrinkRateMultiplier', 1.0)
+        if prog.get('hard') or s.get('hard'):
+            mult *= next((v['HardModifiers'].get('SpecialDrinkRateMultiplier', 1) for v in k.get('main_rule', {}).values()
+                          if v.get('HardModifiers')), 1)
+        S, W = slot_odds(k, unl, True, mult, modifier), slot_odds(k, unl, False, mult, modifier)
     pats = next((v['DrinkDeckPatterns'] for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), None)         or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
             {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
     tw = sum(p['Weight'] for p in pats)
@@ -217,7 +228,8 @@ def board_odds(s, prog, k, abv_mult=1):
             acc[key] = acc.get(key, 0) + pr
     out = []
     for key, pr in acc.items():
-        out.append((pr, [dict(alc=drinks.get(i, {}).get('Alcohol', 1) * abv_mult, mult=1.0, drink_id=i, loc=(x, 0, 0),
+        out.append((pr, [dict(alc=(min(99, s['fam']['cur']) if drinks.get(i, {}).get('bAlcoholFollowsBartender')
+                                  else drinks.get(i, {}).get('Alcohol', 1)) * abv_mult, mult=1.0, drink_id=i, loc=(x, 0, 0),
                               selected_by=None, opened=False, placed_by=None,
                               ignore_glass_effects=bool(drinks.get(i, {}).get('bIgnorePerGlassAlcoholEffects')))
                          for i, x in zip(key, (-26, 0, 26))]))

@@ -100,8 +100,11 @@ def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11, budget
     """(gain of a Change over Lock In in win units, win% lock in, win% change). The shelf set is played as it is,
     or replaced by a random new set (same seeds for both)."""
     here = dict(s, glasses=[dict(g, loc=g.get('loc') or (x, 0, 0)) for g, x in zip(s['glasses'], (-26, 0, 26))])
+    here['coins'] = min(999, s.get('coins', 0) + bonus_here)
     v_lock, w_lock = _runs(here, prog, n, seed, budget=budget)
-    v_new, w_new = _runs(dict(s, glasses=[]), prog, n, seed, budget=budget)
+    changed = dict(s, glasses=[], coins=s.get('coins', 0) - cost,
+                   changes_used=((prog or {}).get('Reroll') or {}).get('count', 0) + 1)
+    v_new, w_new = _runs(changed, prog, n, seed, budget=budget)
     cw = coin_worth(s.get('coins', 0))
     gain = (v_new - v_lock) - cost * cw + (bonus_new - bonus_here) * cw
     return gain, w_lock, w_new
@@ -125,13 +128,14 @@ def rule_swap_gain(s, prog, offer_ab, others, n=400, seed=17, cost=0, budget=3.0
     s0 = dict(s, glasses=[], rule_gauge=0, fam_effects=[])
     keep = sim.with_rules(s0, offer_ab)
     s1 = dict(s0, coins=max(0, s0.get('coins', 0) - cost))
-    boards = boards_for(s, prog)
+    boards = boards_for(s0, prog)
+    keep_boards = boards_for(keep, prog) if sim.allowed_alcohols(keep) else boards
     hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
     hl += ((prog or {}).get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0
     diffs, wk, ws = [], 0, 0
     t0 = time.time()
     for i in range(n):
-        g = game.Game(dict(keep, hand_limit_total=hl), prog, rng=random.Random(seed * 100003 + i), boards=boards)
+        g = game.Game(dict(keep, hand_limit_total=hl), prog, rng=random.Random(seed * 100003 + i), boards=keep_boards)
         r = g.play(); vk = playout_value(g, r); wk += r == 'win'
         g = game.Game(dict(s1, hand_limit_total=hl), prog, rng=random.Random(seed * 100003 + i), boards=boards)
         ab = random.Random(seed * 7 + i).choices([a for a, w in others], weights=[w for a, w in others])[0]   # own dice: the pair shares the rest

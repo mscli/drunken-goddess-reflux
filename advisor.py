@@ -4,9 +4,9 @@ are taken (normal pick, Double-Fist, Bell of Confusion, Pukey Kiss, Breakthrough
 expectimax over Femme's pick and the next turn's random board.
 
 Exact (read from the game): glass values, card ranks and their numbers, active rules, buffs, requirement
-offsets, trick tax. Estimated (marked "est."): Heaven or Hell's coin flip below Lv3 (you can time it; see the coin hint).
+offsets, trick tax. Estimated (marked "est."): Heaven or Hell's coin flip at all levels (you can time it; see the coin hint).
 Femme's pick is exact: reimplemented from BCS_BartenderSelectGlassAlgorithmDataAsset::SelectGlass."""
-import itertools, re, sys
+import itertools, math, re, sys
 import knowledge
 
 
@@ -76,6 +76,12 @@ def is_offset(b):
 
 
 # ---------- rules context ----------
+def hard_mult(s, key):
+    if not s.get('hard'): return 1
+    return next((v['HardModifiers'].get(key, 1) for v in (K or {}).get('main_rule', {}).values()
+                 if v.get('HardModifiers')), 1)
+
+
 class Ctx:
     def __init__(self, s, extra_req=0):
         self.s = s
@@ -88,7 +94,7 @@ class Ctx:
         self.blessing_mag = eff.get('PlayerMaxDownUnlessStronger') or 10   # in-game text: max -10
         self.abv_mult = eff.get('MultiplyGlassAlcohol', 1) or 1
         tr = s.get('trick_restriction') or {}
-        self.req_mult = tr.get('RequiredAlcoholMultiplier') or 1.0
+        self.req_mult = tr.get('RequiredAlcoholMultiplier', 1.0)
         self.req_add = (tr.get('RequiredAlcoholAddition') or 0) + extra_req
         self.req_vs_fam = tr.get('bRequirePlayerAlcoholAtLeastBartender', False)
         # souls that lower card requirements (e.g. -3), from the live progress read (state.LAST_PROGRESS)
@@ -98,7 +104,8 @@ class Ctx:
             self.req_soul = sum(((pr.get(k) or {}).get('RequiredAlcoholOffset') or 0)
                                 for k in ('CachedPassiveTotals', 'ActiveRoundTotals'))
         self.lock_first = tr.get('bLockToFirstUsedSkillItemID', False)
-        self.trick_cost = (tr.get('TrickUseCoinCost') or 0) * (s.get('coin_use_mult') or 1)
+        self.trick_cost = math.floor((tr.get('TrickUseCoinCost') or 0) * (s.get('coin_use_mult') or 1)
+                                     * hard_mult(s, 'TrickUseCoinCostMultiplier'))
         self.ranks = s.get('ranks') or {}
         self.gauge = s.get('rule_gauge', 0)
         self.cont = None
@@ -151,13 +158,17 @@ class Ctx:
     def need(self, q, mx, relative):
         """intoxication a card needs. Rule changes (Brain Fog +20) apply to every card, also to Pukey Kiss whose
         requirement is relative to your max (seen in game: max 12 - 4 + 20 = 28)"""
-        need = round(((mx + q) if relative else q) * self.req_mult) + self.req_add
+        base = max(mx + q, 0) if relative else q
+        need = math.floor(base * self.req_mult + 0.5) + self.req_add
         # the soul offset (Blessed Soul -3) skips cards whose requirement is relative to max, i.e. Pukey Kiss
         # (game code 4dd0520: offset applies only when RankRequiredAlcoholMode != 1)
         return max(0, need + self.req_soul) if self.req_soul and not relative else need
 
     def usable(self, h, cur, mx, coins):
-        if h['sealed'] or h['facedown']: return False
+        if h['sealed'] or h['facedown'] or h.get('can_select') is False: return False
+        if h['id'] in PASSIVE_OFFSETS: return False
+        if self.lock_first and self.s.get('first_used_trick', -1) not in (-1, 0, h['id']): return False
+        if h['id'] == 1 and not any(not g.get('opened') for g in self.s.get('glasses', [])): return False
         if self.trick_cost and coins < self.trick_cost: return False
         if self.req_vs_fam and cur < self.F['cur']: return False
         base = (h['rank_req'] or [h['req']])[0]
@@ -198,7 +209,7 @@ def fam_pick(ctx, board, mine):
             return [(1.0, centre)] if c_ok else rand_among(avail)
         if fcur + c_alc <= fmax: return rand_among(avail)
         side = [g for g in board[1:3] if not any(g is m for m in mine)] if len(board) == 3 else []
-        return rand_among(side)
+        return rand_among(side or avail)
     res = []
     if c_alc <= T:
         q = ALGO['CenterGlassLowDegreePickChance'] if c_ok else 0.0
@@ -238,13 +249,14 @@ def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
         for g in fg:
             fc = ctx.fam_drink(fc, ctx.f_amount(g))
         if kiss: fc = ctx.fam_drink(fc, my, by_drink=False)
-        else: pc = max(0, pc + my)
+        else:
+            for amount in mine_amounts: pc = max(0, pc + amount)
         # Femme's Blessing (BCS_FamSkillAbility_PlayerMaxDownUnlessStronger, read from its code): this turn's
         # intoxication change of each drinker is summed; unless yours is strictly bigger, your max drops by the
         # rule's magnitude, and you bust right away if you're now at or over it
         if ctx.blessing and fg:
             if not (pc - P['cur']) > (fc - f0):
-                pm -= ctx.blessing_mag
+                pm = max(0, pm - ctx.blessing_mag)
         lost = pc >= pm
         won = not lost and fc >= F['max']
         out.append((prob, pc, pm, fc, won, lost))
@@ -277,8 +289,8 @@ def leaf(ctx, pc, pm, fc, cards=()):
     return v
 
 
-def trip_death_chance():
-    pr = getattr(sys.modules.get('state'), 'LAST_PROGRESS', None) or {}
+def trip_death_chance(prog=None):
+    pr = prog or getattr(sys.modules.get('state'), 'LAST_PROGRESS', None) or {}
     mr = next((v for v in ((K or {}).get('main_rule') or {}).values() if 'TripDeathChance' in v), {})
     seen = mr.get('TripDeathEndingID', 5) in (pr.get('AchievedEndingIDs') or [])
     return mr.get('TripDeathChanceAfterAchieved', 0.05) if seen else mr.get('TripDeathChance', 0.5)
@@ -300,7 +312,7 @@ def value(ctx, outs, cards=(), gain=()):
             # busting 10+ past your max can end the run on the way out (TripDeath: 50%, 5% once seen; game data)
             if pc - pm >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
             if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
-        elif ctx.cont: v = ctx.cont(pc, pm, fc, cards, gain)
+        elif ctx.cont: v = ctx.cont(pc, pm, fc, cards, gain, getattr(ctx, 'livers', ()))
         else: v = leaf(ctx, pc, pm, fc, cards)
         ev += prob * v; pw += prob * won; pl += prob * lost
     return ev, pw, pl
@@ -318,13 +330,26 @@ def special_card(drink_id):
 
 
 class Line:
-    def __init__(self, steps, outs, take, cards, ctx, est=False, mine=()):
+    def __init__(self, steps, outs, take, cards, ctx, est=False, mine=(), level=1):
         self.steps, self.take, self.cards, self.est = steps, take, cards, est
+        self.perm_lost = getattr(ctx, 'perm_lost', 0)
+        self.livers = getattr(ctx, 'livers', ())
+        self.drank = len(mine)
+        self.bonus_chance = 0
         # drinking a house special puts its card in your hand at the next draw (seen in every logged turn)
         # plus one random base card per glass (0 here; Check/Double-Fist/Cool Off by the game's draw weights)
         gain = (tuple(c for c in (special_card(g.get('drink_id')) for g in mine) if c) + (0,) * len(mine)) if 9 not in cards else ()
+        if 9 in cards or 6 in cards:
+            cid = cards[-1]
+            if cid == 9:
+                gain = (1,) * (level - 1)
+            else:
+                gain = (1,) * max(0, level - 2)
+                self.bonus_chance = 0.5 if level == 2 else 0
         self.ev, self.p_win, self.p_bust = value(ctx, outs, tuple(cards), gain)
         self.outs, self.gain = outs, gain
+        # Bell's successful two-glass outcome precedes the single-glass failures.
+        self.fam_counts = (2 if 5 in cards else 1,) + (1,) * (len(outs) - 1)
         if ctx.cont: keep = 0   # with lookahead, what a card is worth next turn is part of the search
         else:
             keep = sum(CARD_KEEP.get(c, 0.5) for c in cards)
@@ -352,7 +377,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
                           resolve(ctx, [g], fam_from([g])), g['pos'], pre_cards, ctx, est, mine=[g]))
         if 9 in have:
             lines.append(Line(pre_steps + [f"Pukey Kiss, take {POS[g['pos']]} ({fmt(g['abv'])}) - it goes to Femme"],
-                              resolve(ctx, [g], fam_from([g]), kiss=True), g['pos'], pre_cards + [9], ctx, est))
+                              resolve(ctx, [g], fam_from([g]), kiss=True), g['pos'], pre_cards + [9], ctx, est, mine=[g], level=max(have[9])))
         if 5 in have and len(rem) >= 2:
             fail = {1: .5, 2: .3, 3: .1}.get(max(have[5]), 0.0)
             fams = [(1 - fail, rem)] + [(fail * p, x) for p, x in fam_from([g])]
@@ -373,13 +398,12 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
     if 6 in have and len(G) >= 3:
         for i, g in enumerate(G):
             rem = G[:i] + G[i + 1:]
-            # after a smash Femme drinks one of the two left (her normal pick) and you drink NOTHING and draw nothing
-            # (all 4 logged Breakthrough turns: your intoxication unchanged, no card that turn)
+            # No player glass or base draw. Higher levels can still grant bonus Checks.
             outs = []
             for p, f in fam_pick(ctx, rem, []):
                 outs += [(p * o[0],) + o[1:] for o in resolve(ctx, [], [(1.0, [f])])]
             lines.append(Line(pre_steps + [f"Breakthrough: smash {POS[g['pos']]} ({fmt(g['abv'])})"],
-                              outs, None, pre_cards + [6], ctx, est))
+                              outs, None, pre_cards + [6], ctx, est, level=max(have[6])))
     return lines
 
 
@@ -455,7 +479,6 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2):
     hand = []
     for h in s['hand']:
         cid = card_id(h)
-        if ctx.lock_first and s.get('first_used_trick', -1) not in (-1, 0, cid): continue
         hand.append(dict(h, id=cid))
     ctx.hand_ids = [h['id'] for h in hand]
     have = playable(ctx, hand, ctx.P['cur'], ctx.P['max'], coins)
@@ -478,26 +501,27 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2):
                 G2 = [dict(g, abv=g['abv'] * k) if j == i else g for j, g in enumerate(G)]
                 yield f"Demon's Blessing on {POS[G[i]['pos']]} (x{k} -> {fmt(G2[i]['abv'])})", G2, minus(hv, 4), 4, False
         if 8 in hv:
-            lvl = max(hv[8])
             for i in range(len(G)):
                 for name, v in (('Water', -3), ('Hellspirytus', 9)):
                     G2 = [dict(g, abv=v * ctx.abv_mult, alc=v * ctx.abv_mult, drink_id=30 if v < 0 else 40,
                                ignore_glass_effects=(v < 0)) if j == i else g for j, g in enumerate(G)]
-                    yield (f"Heaven or Hell on {POS[G[i]['pos']]} -> {name}" + ('' if lvl >= 3 else ' (coin flip)'),
-                           G2, minus(hv, 8), 8, lvl < 3)
-        if 3 in hv and cool_off_used < 2:
+                    yield (f"Heaven or Hell on {POS[G[i]['pos']]} -> {name}" + ' (coin flip)',
+                           G2, minus(hv, 8), 8, True)
+        if 3 in hv:
             yield 'Cool Off', G, minus(hv, 3), 3, False
         if 7 in hv:
             n = (ctx.P.get('glasses_drunk') or 0)
-            if n: yield f"Doping (Demon's Liver next turn: -{max(hv[7])} per glass for 2 glasses)", G, minus(hv, 7), 7, False
+            if n: yield f"Doping (Demon's Liver next turn: -{max(hv[7])} per glass for 2 turns)", G, minus(hv, 7), 7, False
         if 1 in hv and not ctx.opened:
             yield 'Check any glass (makes Femme use her centre-glass rules)', G, minus(hv, 1), 1, False
 
-    def after(c, cids):
-        if 3 in cids: c = _cooled(c, have[3])
-        if 1 in cids:
-            c2 = Ctx.__new__(Ctx); c2.__dict__.update(c.__dict__); c2.opened = True; c = c2
-        return c
+    def after(c, cid, hv):
+        if cid == 3: return _cooled(c, hv[3])
+        if cid not in (1, 7): return c
+        c2 = Ctx.__new__(Ctx); c2.__dict__.update(c.__dict__)
+        if cid == 1: c2.opened = True
+        else: c2.livers = getattr(c, 'livers', ()) + (max(hv[7]),)
+        return c2
 
     def rest(used):
         left = list(hand)
@@ -508,17 +532,19 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2):
 
     def now_playable(c, used):
         # cards are checked against your intoxication at the moment you play them (Cool Off lowers it)
-        return playable(c, rest(used), c.P['cur'], c.P['max'], coins - ctx.trick_cost * len(used))
+        remaining = rest(used)
+        if c.lock_first and used: remaining = [h for h in remaining if h['id'] == used[0]]
+        return playable(c, remaining, c.P['cur'], c.P['max'], coins - ctx.trick_cost * len(used))
 
     for txt, G2, _, cid, flip in setups(G, have):
-        c1 = after(ctx, [cid])
+        c1 = after(ctx, cid, have)
         hv1 = now_playable(c1, [cid])
         lines += finishers(c1, G2, hv1, [txt], [cid], est=flip)
         for txt2, G3, _, cid2, flip2 in setups(G2, hv1):
-            if cid2 == cid and cid in (1, 3): continue
-            c2 = after(ctx, [cid, cid2])
+            if cid2 == cid == 1: continue
+            c2 = after(c1, cid2, hv1)
             lines += finishers(c2, G3, now_playable(c2, [cid, cid2]), [txt, txt2], [cid, cid2], est=flip or flip2)
-    # Heaven or Hell at low rank is a coin flip: merge the Water/Hellspirytus lines into one 50/50 line
+    # Heaven or Hell at every rank is a coin flip: merge the Water/Hellspirytus lines into one 50/50 line
     lines = _merge_coin_flips(lines)
     lines.sort(key=lambda l: -l.score)
     best = lines[0]
@@ -533,9 +559,7 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2):
 def playable(ctx, hand, cur, mx, coins):
     have = {}
     for h in hand:
-        if h['sealed'] or h['facedown']: continue
-        if ctx.trick_cost and coins < ctx.trick_cost * (len(sum(have.values(), [])) + 1): continue
-        if ctx.req_vs_fam and cur < ctx.F['cur']: continue
+        if not ctx.usable(h, cur, mx, coins): continue
         lvl = ctx.level(h, cur, mx)
         if lvl: have.setdefault(h['id'], []).append(lvl)
     return have
@@ -546,11 +570,11 @@ def next_boards(s, ctx):
     k = K or {}
     pats = next((v['DrinkDeckPatterns'] for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), None)         or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
             {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
-    allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols') or []
+    import sim
+    allowed = sim.allowed_alcohols(s)
     weak, strong = 1, 5
     if allowed:   # rules that restrict the drinks (e.g. only strong ones, or only Water/Hellspirytus)
-        lo, hi = min(allowed), max(allowed)
-        weak, strong = (lo, hi) if lo <= 1 else (lo, hi)
+        weak, strong = min(allowed), max(allowed)
     m = ctx.abv_mult
     out = []
     tw = sum(p['Weight'] for p in pats)
@@ -562,15 +586,13 @@ def next_boards(s, ctx):
 
 def _continuation(s, ctx0, hand, coins, cool_off_used):
     """value of the state after this turn = expected best play on next turn's board (then the static leaf)"""
-    boards = next_boards(s, ctx0)
-    have0 = playable(ctx0, hand, ctx0.P['cur'], ctx0.P['max'], coins)
+    import sim
+    fresh = Ctx(sim.expired(s))
+    boards = next_boards(fresh.s, fresh)
     memo = {}
-    gauge_max = 3
-    for v in ((K or {}).get('main_rule') or {}).values():
-        gauge_max = v.get('FamRuleGaugeMax', gauge_max)
 
-    def cont(pc, pm, fc, used, gain=()):
-        key = (pc, pm, fc, used, gain)
+    def cont(pc, pm, fc, used, gain=(), livers=()):
+        key = (pc, pm, fc, used, gain, livers)
         if key in memo: return memo[key]
         left = list(hand)
         if 9 in used: left = []
@@ -578,24 +600,26 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
             for i, h in enumerate(left):
                 if h['id'] == c: del left[i]; break
         left += [e for e in (card_entry(c) for c in gain if c) if e]
-        tot = sum(p * _value_next(pc, pm, fc, used, left + extra) for p, extra in base_draws(left, gain.count(0)))
+        tot = sum(p * _value_next(pc, pm, fc, used, left + extra, livers) for p, extra in base_draws(left, gain.count(0)))
         tot *= 0.97   # a win now beats the same win next turn
         memo[key] = tot
         return tot
 
-    def _value_next(pc, pm, fc, used, left):
-        c2 = Ctx.__new__(Ctx); c2.__dict__.update(ctx0.__dict__)
+    def _value_next(pc, pm, fc, used, left, livers):
+        c2 = Ctx.__new__(Ctx); c2.__dict__.update(fresh.__dict__)
         c2.P = dict(ctx0.P, cur=pc, max=pm); c2.F = dict(ctx0.F, cur=fc)
+        c2.kiss_used = ctx0.kiss_used or 9 in used
         c2.cont, c2.opened, c2.hand_ids = None, False, [h['id'] for h in left]
-        if 7 in used and 7 in have0:   # Doping: one Demon's Liver (-level per glass, ~2 glasses) next turn (logs)
-            c2.p_off = ctx0.p_off - max(have0[7])
+        c2.p_off -= sum(livers)
         have = playable(c2, left, pc, pm, coins - ctx0.trick_cost * len(used))
         tot = 0.0
         for w, vals in boards:
             G = [dict(alc=v, abv=v, pos=i, drink_id=0, placed_by=None) for i, v in enumerate(vals)]
             ls = finishers(c2, G, have, [], [])
-            if 3 in have and cool_off_used + used.count(3) < 2:
-                ls += finishers(_cooled(c2, have[3]), G, {k: v for k, v in have.items() if k != 3}, ['Cool Off'], [3])
+            if 3 in have:
+                cool = _cooled(c2, have[3])
+                remaining = playable(cool, left, cool.P['cur'], cool.P['max'], coins - ctx0.trick_cost * len(used))
+                ls += finishers(cool, G, remaining, ['Cool Off'], [3])
             if 4 in have:
                 k = 1 + max(have[4])
                 for i in range(3):
@@ -606,18 +630,23 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
     return cont
 
 
+def draw_weights(hand):
+    # All drinks share the same AdditionalSkills table, independent of RandomDrawRate.
+    cards = (K or {}).get('cards') or {}
+    weights = []
+    for cid, base in ((1, 70), (2, 20), (3, 10)):
+        decay = (cards.get(str(cid)) or {}).get('HandCountDrawDecay', 1)
+        n = sum(1 for h in hand if h and h['id'] == cid)
+        weights.append(base * min(1, max(0.01, decay)) ** n)
+    return weights
+
+
 def base_draws(hand, n):
-    """[(prob, [card entries])] for n random base draws. Weights are the cards' RandomDrawRate (Check 70,
+    """[(prob, [card entries])] for n random base draws. Weights are the drinks' AdditionalSkills (Check 70,
     Double-Fist 20, Cool Off 10) times HandCountDrawDecay per copy already held (est. how decay applies).
     A Check is worth nothing with the overlay, so only Double-Fist / Cool Off draws are branched."""
     if n <= 0: return [(1.0, [])]
-    cards = (K or {}).get('cards') or {}
-
-    def w(cid):
-        d = cards.get(str(cid)) or {}
-        base = d.get('RandomDrawRate') or {1: 70, 2: 20, 3: 10}[cid]
-        return base * (d.get('HandCountDrawDecay') or 1.0) ** sum(1 for h in hand if h['id'] == cid)
-    ws = {c: w(c) for c in (1, 2, 3)}
+    ws = dict(zip((1, 2, 3), draw_weights(hand)))
     tw = sum(ws.values()) or 1
     one = [(ws[2] / tw, [2]), (ws[3] / tw, [3]), (ws[1] / tw, [])]
     out = [(1.0, [])]
@@ -629,13 +658,17 @@ def base_draws(hand, n):
     return [(p, [card_entry(c) for c in key if card_entry(c)]) for key, p in merged.items()]
 
 
+PASSIVE_OFFSETS = {100 + i: -i for i in range(1, 5)}
+PASSIVE_OFFSETS.update({200 + i: i for i in range(1, 5)})
+
+
 def card_entry(cid):
     """a hand entry for a card you will draw (requirements from the game data)"""
     d = ((K or {}).get('cards') or {}).get(str(cid))
     if not d: return None
     req = d.get('RankRequiredAlcohol') or [d.get('RequiredAlcohol') or 0]
     return dict(id=cid, icon='', level=1, req=req[0], rank_req=req, req_relative=d.get('RankRequiredAlcoholMode') == 1,
-                sealed=False, facedown=False)
+                sealed=False, facedown=False, can_select=d.get('bCanSelect', True))
 
 
 def _cooled(ctx, levels):
@@ -648,13 +681,13 @@ def _cooled(ctx, levels):
     except (KeyError, StopIteration, TypeError):
         d_cur, d_max = (-10, -1) if lvl >= 4 else (-8, -4 + lvl)
     c = Ctx.__new__(Ctx); c.__dict__.update(ctx.__dict__)
-    c.P = dict(ctx.P, cur=max(0, ctx.P['cur'] + d_cur), max=ctx.P['max'] + d_max)
+    c.P = dict(ctx.P, cur=max(0, ctx.P['cur'] + d_cur), max=max(0, ctx.P['max'] + d_max))
     c.perm_lost = getattr(ctx, 'perm_lost', 0) - d_max   # permanent: counted against the line (PERM_MAX_COST)
     return c
 
 
 def _merge_coin_flips(lines):
-    """Heaven or Hell below Lv3 is a coin flip: a line that assumes one outcome is merged with its best
+    """Heaven or Hell at every rank is a coin flip: a line that assumes one outcome is merged with its best
     counterpart for the other outcome into one 50/50 line (never shown as if you chose the result)"""
     out, groups = [], {}
     for l in lines:
@@ -677,11 +710,20 @@ def _merge_coin_flips(lines):
         m.take, m.cards, m.est = None, bw.cards, True
         m.outs = [(o[0] * 0.5,) + tuple(o[1:]) for o in bw.outs] + [(o[0] * 0.5,) + tuple(o[1:]) for o in bh.outs]
         m.gain = bw.gain
+        m.faces = (bw, bh)
+        m.fam_counts = bw.fam_counts + bh.fam_counts
         m.want = 'Water' if bw.score >= bh.score else 'Hellspirytus'   # the face to aim for if you can time the coin
         for a in ('ev', 'p_win', 'p_bust', 'score', 'f_gain', 'p_gain'):
             setattr(m, a, 0.5 * getattr(bw, a) + 0.5 * getattr(bh, a))
         out.append(m)
     return out
+
+
+def outcome_line(line, index):
+    if hasattr(line, 'faces'):
+        water, hell = line.faces
+        return water if index < len(water.outs) else hell
+    return line
 
 
 def coin_want(line):

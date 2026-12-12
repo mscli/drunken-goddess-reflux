@@ -4,7 +4,8 @@ limit, Femme's rule every third turn and the permanent max cost of Cool Off.
 
 The planner (planner.best_move) uses it to judge a move by how often whole showdowns are won after it, instead
 of by a two-turn score."""
-import random
+import math, random
+import planner, sim
 import advisor, knowledge
 
 GAUGE_MAX = 3          # DA_MainGameRule.FamRuleGaugeMax: Femme adds a rule for one turn every third turn
@@ -61,31 +62,44 @@ class Game:
         hand = [{**(card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in s['hand']]   # old logs lack rank_req
         self.s = dict(s, player=dict(P), fam=dict(F), hand=[h for h in hand if 'rank_req' in h],
                       glasses=list(s.get('glasses') or []), fam_effects=list(s.get('fam_effects') or []))
-        self.base_tr = dict(s.get('trick_restriction') or {}); self.base_dd = dict(s.get('drink_draw') or {})
+        self.board_limits = (sim.allowed_alcohols(s), s.get('drink_draw') or {})
+        if not s.get('hand_limit_total'):
+            self.s['hand_limit_total'] = (self.prog.get('BaseHandLimit') or s.get('hand_limit') or 0) + sum(
+                (self.prog.get(key) or {}).get('HandLimitBonus', 0) for key in ('CachedPassiveTotals', 'ActiveRoundTotals'))
+        self.s['hard'] = s.get('hard') or self.prog.get('hard')
         self.rule_left = 1 if self.s['fam_effects'] else 0   # an active rule ends after this turn
         self.gauge = s.get('rule_gauge', 0) or 0
-        self.overflow = 0
+        self.overflow = s.get('rule_overflow', 0)
         self.perm_lost = 0
         self.cool_off_used = s.get('cool_off_used', 0)
         self.coins0 = s.get('coins', 0)
         self.turns = 0
         self.kiss_win = False
-        self.livers = []   # [value, glasses left] from Doping
+        # A snapshot has no acquisition turn. Existing passive cards may have one turn less left.
+        self.base_buffs = list(P.get('buffs', []))
+        for h in self.s['hand']:
+            offset = advisor.PASSIVE_OFFSETS.get(h['id'])
+            if offset:
+                for b in self.base_buffs:
+                    if advisor.is_offset(b) and b['value'] == offset:
+                        self.base_buffs.remove(b)
+                        break
         self.kiss_used = bool(s.get('kiss_done') or s.get('kiss_used'))
 
     # ---------- the board ----------
     def new_board(self):
-        allowed = (self.s.get('drink_draw') or {}).get('AllowedAlcohols') or []
+        limits = (sim.allowed_alcohols(self.s), self.s.get('drink_draw') or {})
+        if self.boards is None or limits != self.board_limits:
+            self.boards = planner.board_odds(self.s, self.prog, _k())
+            self.board_limits = limits
         boards = self.boards
-        if allowed:   # a rule that limits the drinks (Sudden Death, Armageddon)
-            boards = [(p, b) for p, b in boards if all(g['alc'] in allowed for g in b)] or boards
-            tot = sum(p for p, b in boards); boards = [(p / tot, b) for p, b in boards]
         mult = advisor.Ctx(self.s).abv_mult
         r, acc = self.rng.random(), 0.0
         for p, b in boards:
             acc += p
             if r <= acc: break
-        b = [dict(g, alc=g['alc'] * mult) for g in b]
+        b = [dict(g, alc=(min(99, self.s['fam']['cur']) if g.get('drink_id') == 120 else g['alc']) * mult)
+             for g in b]
         self.rng.shuffle(b)
         for g, x in zip(b, (-26, 0, 26)): g['loc'] = (x, 0, 0)
         return b
@@ -96,6 +110,18 @@ class Game:
         a = advisor._advise(dict(s, glasses=b, hand=[], cool_off_used=self.cool_off_used), self.cool_off_used, depth=1)
         return a['best'].score if a else -1e18
 
+    def level_data(self):
+        level = self.prog.get('CurrentGameLevel') or self.s.get('game_level')
+        return next((v for v in _k().get('game_levels', {}).values() if v.get('LevelIndex') == level), {})
+
+    def change_base(self):
+        gl = self.level_data()
+        rounds = gl.get('Rounds') or []
+        index = self.prog.get('CurrentLevelWinCount') or 0
+        override = rounds[index].get('RerollCostBaseOverride') if 0 <= index < len(rounds) else 0
+        base = override if override and override > 0 else gl.get('RerollCostBase', CHANGE_COINS)
+        return base * (self.s.get('coin_use_mult') or 1) * advisor.hard_mult(self.s, 'DrinkRerollCostMultiplier')
+
     def choose_board(self):
         """Lock In or Change, like a good player: keep a set only when it beats what the Changes left can expect.
         The first Change of a turn is free (GetRerollCost) and souls add free ones; later ones cost
@@ -105,17 +131,21 @@ class Game:
         s = self.s
         free = 1 + int(((self.prog.get('CachedPassiveTotals') or {}).get('FreeChangeCountBonus') or 0)
                        + ((self.prog.get('ActiveRoundTotals') or {}).get('FreeChangeCountBonus') or 0))
-        n = free + PAID_CHANGES
+        base = self.change_base()
+        used = s.pop('changes_used', 0)
+        n = max(0, free + PAID_CHANGES - used)
         sample = [self.board_score(self.new_board()) for _ in range(BAR_SAMPLES)]
         bars = [-1e18]   # bars[r]: what a set is worth with r Changes left (optimal stopping on the sample)
         for _ in range(n): bars.append(sum(max(x, bars[-1]) for x in sample) / len(sample))
         s['glasses'] = self.new_board()
         for k in range(1, n + 1):
             if self.board_score(s['glasses']) >= bars[n - k + 1]: break
-            cost = max(k - free, 0) * CHANGE_COINS
+            cost = math.floor(max(used + k - free, 0) * base)
             if cost and s.get('coins', 0) - cost < COIN_RESERVE: break
             s['coins'] = s.get('coins', 0) - cost
             s['glasses'] = self.new_board()
+
+        s['coins'] = min(999, s.get('coins', 0) + planner.challenge_bonus(s, s['glasses']))
 
     # ---------- one turn ----------
     def turn(self):
@@ -123,9 +153,6 @@ class Game:
         s = self.s
         if len([g for g in s['glasses'] if not g.get('selected_by')]) < 3:
             self.choose_board()
-        base = [b for b in s['player'].get('buffs', []) if b.get('source') != 'doping']
-        s['player'] = dict(s['player'], buffs=base + [{'effect': 'OffsetAlcoholResult', 'value': -v, 'source': 'doping'}
-                                                       for v, n in self.livers if n > 0])
         line = self.policy(self, s)
         if line is None: return 'loss'
         return self.apply(line)
@@ -134,42 +161,47 @@ class Game:
         s = self.s
         r, acc = self.rng.random(), 0.0
         out = line.outs[-1]
-        for o in line.outs:
+        for index, o in enumerate(line.outs):
             acc += o[0]
             if r <= acc: out = o; break
+        n_fam = line.fam_counts[index]
+        line = advisor.outcome_line(line, index)
         _, pc, pm, fc, won, lost = out
         self.turns += 1
-        triple = advisor.Ctx(s).abv_mult >= 3   # read before this turn's rule is cleared (gauge x3 under Triple)
+        ctx = advisor.Ctx(s)
+        self.perm_lost += line.perm_lost
+        self.cool_off_used += line.cards.count(3)
+        s['coins'] = s.get('coins', 0) - ctx.trick_cost * len(line.cards)
+        triple = ctx.abv_mult >= 3   # read before this turn's rule is cleared (gauge x3 under Triple)
+        s['player'] = dict(s['player'], cur=pc, max=pm,
+                           glasses_drunk=(s['player'].get('glasses_drunk') or 0) + line.drank)
+        s['fam'] = dict(s['fam'], cur=fc)
+        if lost and pc - pm >= advisor.OVERKILL_MARGIN:
+            s['trip_death_chance'] = advisor.trip_death_chance(self.prog)
+        if won or fc >= ctx.F['max']:
+            mult = self.level_data().get('VictoryCoinMultiplier')
+            if mult is not None:
+                overflow = fc - ctx.F['max']
+                bonus = 5 * overflow if overflow >= advisor.OVERKILL_MARGIN else 0
+                reward = math.floor((mult * (fc + pc) + bonus) * planner.gain_multiplier(s))
+                s['coins'] = min(999, s['coins'] + reward)
         if won and lost: return 'draw'
         if won:
             self.kiss_win = self.kiss_used or 9 in line.cards   # a Kiss this showdown: the Goddess Fragment
             return 'win'
         if lost: return 'draw' if fc >= s['fam']['max'] else 'loss'
-        # Cool Off's max loss is permanent for the run; Femme's Blessing lowers max only for this showdown
-        ctx0 = advisor.Ctx(s)
-        if 3 in line.cards and pm < s['player']['max'] and not ctx0.blessing: self.perm_lost += s['player']['max'] - pm
-        if 3 in line.cards: self.cool_off_used += line.cards.count(3)
-        if 9 in line.cards: self.kiss_used = True
-        new_liver = None
-        if 7 in line.cards:   # Doping: a Demon's Liver, -level per glass for ~2 glasses (logs)
-            h = next((h for h in s['hand'] if h['id'] == 7), None)
-            lvl = advisor.Ctx(s).level(h, s['player']['cur'], s['player']['max']) if h else 1
-            new_liver = [max(lvl, 1), 2]
-        s['player'] = dict(s['player'], cur=pc, max=pm, glasses_drunk=(s['player'].get('glasses_drunk') or 0) + 1)
-        s['fam'] = dict(s['fam'], cur=fc)
-        ctx = advisor.Ctx(s)
-        s['coins'] = s.get('coins', 0) - ctx.trick_cost * len(line.cards)
+        if 9 in line.cards:
+            self.kiss_used = True
+            s['kiss_done'] = True
         hand = list(s['hand'])
         for c in line.cards:
             for i, h in enumerate(hand):
                 if h['id'] == c: del hand[i]; break
-        if 9 in line.cards:   # Pukey Kiss clears your hand, then gives Checks by its rank
-            rank = int((s.get('ranks') or {}).get('9', 0) or 0)
-            hand = [card(1) for _ in range(rank)]
-        # after the glasses are drunk: each house special you drank gives its card, plus one random base card per glass
-        drank = sum(1 for c in line.gain if not c)
-        self.livers = [[v, n - drank] for v, n in self.livers if n - drank > 0]
-        if new_liver: self.livers.append(new_liver)   # counts from next turn's glasses
+        if 9 in line.cards: hand = []
+        hand = [dict(h, turns_left=h.get('turns_left', 2) - 1) if h['id'] in advisor.PASSIVE_OFFSETS else h
+                for h in hand if h.get('turns_left', 2) > 1]
+        hand.extend(card(100 + level) for level in line.livers)
+        if line.bonus_chance and self.rng.random() < line.bonus_chance: hand.append(card(1))
         before = list(hand)   # draw weights count the hand as it was before this draw phase
         for c in line.gain:
             if c: hand.append(card(c))
@@ -182,21 +214,19 @@ class Game:
             keep = dict(advisor.CARD_KEEP)
             if s.get('goal') == 'kiss' and not self.kiss_used: keep[9] = 99   # the fragment needs a Kiss
             hand.sort(key=lambda h: -keep.get(h['id'], 0.5))
-            s['coins'] += DISCARD_COINS * (len(hand) - limit)
+            reward = math.floor(DISCARD_COINS * (len(hand) - limit) * planner.gain_multiplier(s))
+            s['coins'] = min(999, s['coins'] + reward)
             hand = hand[:limit]
         s['hand'] = hand
+        s['player']['buffs'] = self.base_buffs + [
+            dict(effect='OffsetAlcoholResult', value=advisor.PASSIVE_OFFSETS[h['id']])
+            for h in hand if h['id'] in advisor.PASSIVE_OFFSETS]
         s['glasses'] = []
         s['turn'] = s.get('turn', 0) + 1
-        # Femme's rule: the gauge fills one per turn; when full she adds a rule for the next turn only
+        # Count each glass after applying the current rule. At most one offer per turn.
         if self.rule_left:
-            s['fam_effects'] = []; self.rule_left = 0
-            s['trick_restriction'], s['drink_draw'] = dict(self.base_tr), dict(self.base_dd)
-        # the gauge fills by one per glass Femme drank (x3 under Triple); overflow carries into the next turn
-        # (OnBartenderDrinkedForFamRuleGauge / ResetFamRuleGauge, read from the game's code)
-        n_fam = 1
-        if 5 in line.cards:
-            rank = int((s.get('ranks') or {}).get('5', 0) or 0)
-            n_fam = 2 if self.rng.random() < (0.5, 0.7, 0.9, 1.0)[min(rank, 3)] else 1
+            s.update(sim.expired(s))
+            self.rule_left = 0
         mult = 3 if triple else 1
         total = self.gauge + self.overflow + n_fam * mult
         self.gauge, self.overflow = min(total, GAUGE_MAX), max(total - GAUGE_MAX, 0)
@@ -205,21 +235,13 @@ class Game:
             else: self.gauge = 0
             ab = self.random_rule()
             if ab:
-                import sim
                 s.update(sim.with_rules(dict(s, fam_effects=[]), ab))
                 self.rule_left = 1
+        s['rule_gauge'], s['rule_overflow'] = self.gauge, self.overflow
         return None
 
     def draw_base(self, hand):
-        cards = _k().get('cards') or {}
-        ws = []
-        for cid in (1, 2, 3):
-            d = cards.get(str(cid)) or {}
-            base = d.get('RandomDrawRate') or {1: 70, 2: 20, 3: 10}[cid]
-            decay = d.get('HandCountDrawDecay') or 1.0   # Check: 1.0 = no decay (GetAdditionalSkillRandom)
-            n = sum(1 for h in hand if h and h['id'] == cid)
-            ws.append(base if decay >= 1 else base * max(0.01, decay) ** n)
-        return self.rng.choices((1, 2, 3), weights=ws)[0]
+        return self.rng.choices((1, 2, 3), weights=advisor.draw_weights(hand))[0]
 
     def random_rule(self):
         """Femme's rule offer, as the game's SelectRandomFamSkillItem picks it (read from its code):
@@ -228,10 +250,8 @@ class Game:
         - a pair is offered with chance FamSkillComboBaseChance x her cur/max (pairs come late in a showdown)
         - weights x WeightScaling: 0 = 1, 1 = her cur/max, 2 = a boost once she is at half her max (x2 est.)"""
         k = _k()
-        level = self.prog.get('CurrentGameLevel') or self.s.get('game_level')
-        gl = next((g for g in (k.get('game_levels') or {}).values() if g.get('LevelIndex') == level), None)
+        gl = self.level_data()
         if not gl: return []
-        import planner
         fc, fm = self.s['fam']['cur'], self.s['fam']['max']
         ratio = min(max(fc / fm, 0.0), 1.0) if fm > 0 else 0.0
         ok = lambda a: rule_ok(a, self.prog, self.s)
