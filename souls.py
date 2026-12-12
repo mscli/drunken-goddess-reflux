@@ -348,7 +348,7 @@ def _build_start_snap(prog, lvl, wins, fam_max, target=None, bar_drink=False, k=
         'drink_draw': dd,
         'ranks': dict(prog_lv.get('SkillItemRanks') or {}),
         'req_soul': req_soul,
-        'goal': goal,
+        'goal': goal, 'route': target,
         'hard': modes.is_hard(prog_lv),
         'challenge': modes.is_challenge(prog_lv),
     }
@@ -430,7 +430,7 @@ def _cache_key(tag, prog, extra, target, n):
         prog.get('CurrentPlayerLevel'), prog.get('CurrentAlcoholMax'),
         prog.get('PersistentAlcoholMaxBonus'), prog.get('BaseHandLimit'),
         prog.get('InitialActiveTrickCount'), prog.get('InitialActiveTrickCountBonus'),
-        (prog.get('CurrentCoins') or 0) // 50,
+        prog.get('CurrentCoins'), prog.get('CurrentLP'), prog.get('OneNightCount'),
         modes.is_hard(prog), modes.is_challenge(prog),
         tuple(sorted((prog.get('UnlockedDrinks') or []))),
         tuple(sorted((str(k_), v) for k_, v in (prog.get('SkillItemRanks') or {}).items())),
@@ -442,10 +442,13 @@ def _cache_key(tag, prog, extra, target, n):
     )
 
 
-def coin_cost_in_wins(coins, price):
+def coin_cost_in_wins(coins, price, prog=None, target=None):
     """Showdown-win units equal to spending `price` coins from stack `coins`."""
     if price <= 0:
         return 0.0
+    if search.runmodel.enabled(prog):
+        return (search.run_value(dict(prog, CurrentCoins=coins), target)
+                - search.run_value(dict(prog, CurrentCoins=max(0, coins-price)), target))
     # Average marginal coin value before and after spending
     after = max(0, coins - price)
     return price * 0.5 * (search.coin_worth(coins) + search.coin_worth(after))
@@ -484,7 +487,22 @@ def value(d, prog, target=None, k=None, n=24, seed=101, budget=1.2):
     ne = d.get('NextRoundEffect') or {}
 
     gain = 0.0
-    if _is_next_round_only(d):
+    if search.runmodel.enabled(base_prog):
+        # Both endpoints already include later fights, purchases and earned coins.
+        lvl = base_prog['CurrentGameLevel']
+        wins = base_prog.get('CurrentLevelWinCount') or 0
+        fmax = modes.fam_alcohol_max(base_prog, k, wins=wins)
+        if ae.get('GrantKeyItems'):
+            gain = search.run_value(with_prog, target) - search.run_value(base_prog, target)
+        else:
+            gain, _, _, dc, _ = _sim_paired(base_prog, with_prog, lvl, wins, fmax, target=target,
+                                            n=n, seed=seed, budget=budget, k=k)
+            if (ne.get('CoinGainedMultiplier') or 1) > 1:
+                # The multiplier itself only changes income. Price the measured
+                # extra coins once, excluding noise from diverging policies.
+                coins = min(modes.MAX_COINS, base_prog['CurrentCoins'] + max(0, dc))
+                gain = search.run_value(dict(base_prog, CurrentCoins=coins), target) - search.run_value(base_prog, target)
+    elif _is_next_round_only(d):
         # Next-round souls apply only to the immediate next showdown (cleared on win or loss)
         lvl = base_prog.get('CurrentGameLevel') or 3
         wins = base_prog.get('CurrentLevelWinCount') or 0
@@ -559,6 +577,13 @@ def bar_drink_advice(prog, target=None, k=None, n=24, seed=203, budget=0.8):
             if need == 1:
                 xp_note = ' (+1 XP levels up!)'
                 xp_bonus = 0.05
+    if search.runmodel.enabled(prog):
+        xp_bonus = 0.
+        if xp is not None and need == 1:
+            raised = dict(prog, CurrentPlayerLevel=nxt['level'], CurrentAlcoholMax=nxt['alcohol_max'],
+                          InitialActiveTrickCount=nxt['trick_count'],
+                          CurrentLP=prog['CurrentLP'] + max(0, nxt['lp'] - modes.PLAYER_LEVELS[nxt['level']-2][6]))
+            xp_bonus = search.run_value(raised, target) - search.run_value(prog, target)
     total = dv + xp_bonus
     take = total >= 0.0
     diff_pct = (w1 - w0) * 100
@@ -607,9 +632,12 @@ def challenge_skip_advice(prog, k=None, n=20, seed=307, budget=0.8):
         # Keep a small reserve for rule swaps unless coins are near cap or survival risk is high
         price_val = coin_cost_in_wins(coins, skip_cost)
         net = risk_saved - price_val
+        if search.runmodel.enabled(prog):
+            skipped = dict(prog, CurrentCoins=coins-skip_cost, CurrentLevelWinCount=wins+skip_n)
+            net = search.run_value(skipped, 11) - search.run_value(prog, 11)
         if best is None or net > best['net']:
             best = dict(skip=skip_n, cost=skip_cost, risk_saved=risk_saved, net=net, win_rate=w_rate)
-    if best and best['net'] > 0.02:
+    if best and best['net'] > (0 if search.runmodel.enabled(prog) else 0.02):
         best['take'] = True
         best['text'] = (f"Challenge skip +{best['skip']} rounds ({best['cost']}c): TAKE "
                         f"(avoids {best['risk_saved']:.0%} wipe risk at {w_rate:.0%}/fight)")
@@ -629,13 +657,13 @@ def offer_advice(soul_id, prog, target=None, k=None, n=24):
     gain, why = value(d, prog, target, k=k, n=n)
     c = cost(d, prog, k)
     coins = (prog or {}).get('CurrentCoins') or 0
-    threshold = coin_cost_in_wins(coins, c)
+    threshold = coin_cost_in_wins(coins, c, prog, target)
     take = coins >= c and (gain > threshold if c > 0 else gain >= 0)
     name = soul_name(d, soul_id)
     if _is_next_round_only(d):
         tag = f" ({gain:+.1%} next)"
     elif -5.0 < gain < 5.0:
-        tag = f" ({gain:+.2f} wins)"
+        tag = f" ({gain:+.1%} run chance)" if search.runmodel.enabled(prog) else f" ({gain:+.2f} wins)"
     else:
         tag = ''
     reason = f": {', '.join(why[:2])}" if why else ''

@@ -59,12 +59,6 @@ def severity(ability, mag, s):
     return 4
 
 
-def coin_value(coins, cost):
-    """est. Femme-points per coin: coins buy souls (50 each) between showdowns; scarcer coins are worth more"""
-    spare = coins - cost
-    return 0.04 if spare >= 300 else 0.08 if spare >= 100 else 0.2
-
-
 def rule_offer_advice(s, prog, k=None):
     """If Femme is offering a rule (LastSuggestedFamRule), say whether to pay to change it."""
     k = k or knowledge.load()
@@ -104,7 +98,9 @@ def rule_offer_advice(s, prog, k=None):
     name = rule_name(k, offer) + (' + ' + rule_name(k, partner) if partner else '')
     coins = s.get('coins', 0)
     noise = 1.5 * se   # only when the gain beats the playouts' noise, like Change
-    worth = coins >= cost and gain > cost * search.coin_worth(coins) + noise
+    # Both branches carry their resulting coin balance to the run forecast.
+    price = 0 if search.runmodel.enabled(prog) else cost * search.coin_worth(coins)
+    worth = coins >= cost and gain > price + noise
     return dict(name=name, cost=cost, worth=worth, gain=gain,
                 text=(f"Femme offers {name}: pay {cost:g} coins to swap it for another rule" if worth
                       else f"Femme offers {name}: accept it (swapping costs {cost:g}, not worth it)"))
@@ -268,10 +264,14 @@ def change_advice(s, prog, adv, k=None):
     bonus = challenge_bonus(s, s['glasses'], mult)
     k = k or knowledge.load()
     avg_bonus = sum(pr * challenge_bonus(s, b, mult) for pr, b in board_odds(s, prog, k, mult))
-    gain, w_lock, w_new = search.change_value(s, prog, cost, bonus, avg_bonus)
-    # only when the gain beats the playouts' noise (~1.5 standard errors of a win-rate difference)
-    noise = 1.5 * ((w_lock * (1 - w_lock) + w_new * (1 - w_new)) / 30) ** 0.5   # >= ~30 runs each in the time budget
-    worth = gain > max(0.03, noise)
+    if search.runmodel.enabled(prog):
+        gain, w_lock, w_new, se = search.change_value(s, prog, cost, bonus, avg_bonus, with_error=True)
+        worth = gain > 1.5 * se
+    else:
+        gain, w_lock, w_new = search.change_value(s, prog, cost, bonus, avg_bonus)
+        # only when the gain beats the playouts' noise (~1.5 standard errors of a win-rate difference)
+        noise = 1.5 * ((w_lock * (1 - w_lock) + w_new * (1 - w_new)) / 30) ** 0.5   # >= ~30 runs each in the time budget
+        worth = gain > max(0.03, noise)
     what = 'free' if not cost else f'{cost} coins'
     return dict(worth=worth, gain=gain, cost=cost, bonus=bonus, w_lock=w_lock, w_new=w_new,
                 text=f"Change drinks ({what}): {'YES' if worth else 'no'} - win {w_new:.0%} vs {w_lock:.0%}")

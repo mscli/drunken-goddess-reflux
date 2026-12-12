@@ -339,7 +339,17 @@ class Solver:
                 lo += q * best[0]; hi += q * best[1]; w += q * best[2]
             vals.append((p_set, lo, hi, w))
         e = tuple(sum(p * v[i] for p, *v in vals) for i in range(3))
-        for _ in range(n_changes):   # one more Change in hand: a set is kept only when it beats the Change
+        costs = [0.] * n_changes
+        model = t.s.get('_forecast')
+        if model and n_changes:
+            g = self.game(t.s, ScriptRng(), t.perm_lost, t.cool_off_used)
+            free, base, coins = g.free_changes(), g.change_base(), t.s.get('coins', 0)
+            for i in range(free, n_changes):
+                price = math.floor((i + 1 - free) * base)
+                costs[i] = model.value('draw', coins, t.perm_lost) - model.value('draw', coins-price, t.perm_lost)
+                coins -= price
+        for cost in reversed(costs):
+            e = (e[0] - cost, e[1] - cost, e[2])
             e = (sum(p * max(lo, e[0]) for p, lo, hi, w in vals), sum(p * max(hi, e[1]) for p, lo, hi, w in vals),
                  sum(p * (w if lo + hi >= e[0] + e[1] else e[2]) for p, lo, hi, w in vals))
         memo[t.key] = e
@@ -443,7 +453,7 @@ def best_move(s, prog, cool_off_used=0, budget=BUDGET, seed=7, depth=DEPTH, a=No
     """same shape as mcts.best_move: (advise() result with 'best' set, [(line, win rate, value)]), or None when even
     this turn's outcomes do not fit the budget (the caller then falls back to the playout search)"""
     t0 = time.time()
-    s = dict(s, goal=advisor.default_goal(s))
+    s = dict(s, goal=advisor.default_goal(s), _forecast=search.runmodel.for_state(s, prog))
     # the lines come from the one-turn solver: its two-turn scores are only a tie-break here, and with a big hand
     # the two-turn enumeration alone can take seconds
     a = a or advisor._advise(dict(s), cool_off_used=cool_off_used, depth=1)

@@ -283,7 +283,7 @@ def main():
                 try:
                     prog = bg.get('progress') or {}
                     tgt = state['target']
-                    snap = dict(snap, ranks=prog.get('SkillItemRanks') or {}, goal=routes.goal(tgt, prog),
+                    snap = dict(snap, ranks=prog.get('SkillItemRanks') or {}, goal=routes.goal(tgt, prog), route=tgt,
                                 kiss_used=state['kiss_used'],
                                 hard=modes.is_hard(prog, snap), challenge=modes.is_challenge(prog, snap))
                     adv = advisor.advise(snap, cool_off_used=co) if picking else None

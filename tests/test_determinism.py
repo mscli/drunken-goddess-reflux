@@ -4,14 +4,14 @@ import hashlib, json, os, random, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import advisor, game, search
+import advisor, game, search, runmodel
 from test_advisor import snap
 from test_search import PROG, needs_data
 
-# Re-recorded after fast/full parity checks for Cool Off, LP and trip risk.
-# 550 seeded playouts and 118 solver checks across both depths.
-BASELINE_PLAYOUTS_SHA256 = '1bb2eb5cc8d7cffabdb3d64d6f3137f043f21ca6fd1d112b9cb89b3a21815921'
-BASELINE_ADVISE_SHA256 = '52027abd70bf5d792328a9a072f7cd351d6cb89a8808793c5a10d0be3ec34058'
+# Re-recorded after fast/full parity checks for run forecasts and replay snapshots.
+# 850 seeded playouts and 130 solver checks across both depths.
+BASELINE_PLAYOUTS_SHA256 = '6b392c8aee1e2c18a7102415a2264418200ab5875aaad0b32835135f44945eda'
+BASELINE_ADVISE_SHA256 = 'eb5c2750c050fc6ba3f568791d467932c4301dc92120859d35103effeceb6e5b'
 
 
 def _playout_states():
@@ -39,6 +39,12 @@ def _playout_states():
         dict(snap((4, 5), (10, 72), [11] * 3), lives=0),
         dict(snap((4, 5), (10, 72), [11] * 3), lives=1),
     ])
+    # Keep the original partial-progress snapshots as replay coverage.
+    for index in (0, 3, 5, 6, 8, 9):
+        s = states[index]
+        p = dict(PROG, CurrentLevelWinCount=index % 3, CurrentLP=s.get('lives', 2),
+                 CurrentAlcoholMax=s['player']['max'], CurrentCoins=s['coins'])
+        states.append(dict(s, _forecast=runmodel.for_state(s, p)))
     return states
 
 
@@ -117,7 +123,7 @@ class Determinism(unittest.TestCase):
         results = []
         for si, (s, boards) in enumerate(zip(states, boards_list)):
             for seed in range(50):
-                g = game.Game(s, PROG, rng=random.Random(si * 10000 + seed), boards=boards)
+                g = game.Game(s, s['_forecast'].p if s.get('_forecast') else PROG, rng=random.Random(si * 10000 + seed), boards=boards)
                 r = g.play()
                 results.append((
                     si, seed, r, g.turns, g.perm_lost, g.kiss_win,
