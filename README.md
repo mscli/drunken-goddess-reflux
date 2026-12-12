@@ -53,7 +53,7 @@ The overlay is click-through and only draws while the game window is in focus.
 - `mem.py`: minimal `ReadProcessMemory` wrapper.
 - `ue.py`: walks Unreal Engine 5's name pool and object array, and reads class reflection data to find property offsets by name.
 - `reflect.py`, `state.py`: read any reflected game value (maps, text, enums); `state.py` builds the live state.
-- `knowledge.py`: dumps the game data (cards, drinks, rules, souls, LEVELs) to `knowledge.json`, filled in as you play. `--import-paks FILE` (or `DGR_PAKS_IMPORT`) adds what the live reads have not seen yet from an offline extraction of the game's packages: Levels 1, 2 and 5, rules never offered, and the numbers behind each Femme rule. It never overwrites a live value.
+- `knowledge.py`: dumps the game data (cards, drinks, rules, souls, LEVELs) to `knowledge.json`, filled in as you play. `--import-paks FILE` (or `DGR_PAKS_IMPORT`) adds what the live reads have not seen yet from an offline extraction of the game's packages: Levels 1, 2 and 5, rules never offered, and the numbers behind each Femme rule. It never overwrites a live value. With `DGR_PAKS_IMPORT` set, the overlay imports it by itself whenever Levels 1, 2 or 5 or the rule data are missing.
 - `advisor.py`: the turn solver. Femme's glass pick is reimplemented from the game's own code.
 - `planner.py`, `souls.py`, `routes.py`: Change and rule-offer advice, souls, ending checklists (`routes.py` contains spoilers).
 - `sim.py`: plays showdowns forward with the solver to measure what a rule costs.

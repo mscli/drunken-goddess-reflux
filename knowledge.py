@@ -93,7 +93,7 @@ def build(u=None):
                 rows[u.fname(e)] = r.struct(rs, u.p.u64(e + 8), 4)
             k.setdefault('tables', {})[nm] = merge(k.get('tables', {}).get(nm, {}), rows)
             found += 1
-    k['_meta'] = {'updated': time.strftime('%Y-%m-%d %H:%M'), 'build': f'{u.p.size:#x}'}
+    k['_meta'] = dict(k.get('_meta') or {}, updated=time.strftime('%Y-%m-%d %H:%M'), build=f'{u.p.size:#x}')
     tmp = PATH + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f: json.dump(k, f, indent=1, ensure_ascii=False)
     os.replace(tmp, PATH)
@@ -127,6 +127,24 @@ def import_paks(src, path=None):
     with open(tmp, 'w', encoding='utf-8') as f: json.dump(k, f, indent=1, ensure_ascii=False)
     os.replace(tmp, path)
     return added, refreshed
+
+
+PAKS_LEVELS = (1, 2, 5)   # levels a normal run may never load before you reach them (5: the Challenge)
+
+
+def ensure_paks_import(k=None, src=None, path=None):
+    """opt-in: when $DGR_PAKS_IMPORT (or src) names an extraction file and knowledge.json lacks Levels 1, 2 or 5 or the
+    rule abilities, import it. Returns (added, refreshed) or None when nothing was needed or possible."""
+    src = src or os.environ.get('DGR_PAKS_IMPORT')
+    if not src or not os.path.isfile(src): return None
+    if k is None:
+        try:
+            with open(path or PATH, encoding='utf-8') as f: k = json.load(f)
+        except (OSError, ValueError):
+            k = {}
+    have = {g.get('LevelIndex') for g in (k.get('game_levels') or {}).values() if isinstance(g, dict)}
+    if all(i in have for i in PAKS_LEVELS) and k.get('rule_abilities'): return None
+    return import_paks(src, path)
 
 
 def summary(k):

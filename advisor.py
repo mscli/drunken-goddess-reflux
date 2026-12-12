@@ -284,7 +284,7 @@ class Ctx:
 
     def level(self, h, cur, mx):
         """card level that plays right now: highest owned rank whose requirement you meet (0 = unusable)"""
-        reqs = h['rank_req'] or [h['req']]
+        reqs = h.get('rank_req') or [h['req']]
         cid = h['id']
         ranks = self.ranks
         if ranks:
@@ -294,7 +294,7 @@ class Ctx:
         else:
             cap = max(h.get('level', 1), 1)
         lvl = 0
-        rel = h['req_relative']
+        rel = h.get('req_relative', False)
         for r, q in enumerate(reqs[:cap]):
             need = self.need(q, mx, rel)
             if cur >= need: lvl = r + 1
@@ -319,8 +319,8 @@ class Ctx:
         if cid == 1 and self.s.get('glasses') and not self._has_unopened: return False
         if self.trick_cost and coins < self.trick_cost: return False
         if self.req_vs_fam and cur < self.F['cur']: return False
-        base = (h['rank_req'] or [h['req']])[0]
-        need = self.need(base, mx, h['req_relative'])
+        base = (h.get('rank_req') or [h['req']])[0]
+        need = self.need(base, mx, h.get('req_relative', False))
         return cur >= need
 
 
@@ -1102,18 +1102,40 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
 
 
 _MTIMES = {}
+_MISSING = object()
+PLANNER_MODULES = ('modes', 'routes', 'runmodel', 'sim', 'game', 'search', 'playouts', 'mcts', 'endgame')
 
 
 def _fresh(names):
-    """the overlay only hot-reloads the modules it knew at start; re-import the planner's modules when their file
-    changed (a fix to search.py once never reached the running overlay)"""
-    import os
+    """the overlay only hot-reloads the modules it knew at start; reload planner modules when their file changes
+    (including playouts.py and endgame.py) and recycle the playouts worker pool so workers import the new code"""
+    import importlib, os
     d = os.path.dirname(os.path.abspath(__file__))
+    changed = []
     for m in names:
-        try: t = os.path.getmtime(os.path.join(d, m + '.py'))
-        except OSError: continue
-        if _MTIMES.get(m) not in (None, t): sys.modules.pop(m, None)
+        path = os.path.join(d, m + '.py')
+        try: t = os.path.getmtime(path)
+        except OSError: t = None
+        prev = _MTIMES.get(m, _MISSING)
+        if prev is not _MISSING and prev != t:
+            changed.append((m, t))
         _MTIMES[m] = t
+    if not changed:
+        return False
+    pl = sys.modules.get('playouts')
+    if pl is not None and hasattr(pl, 'shutdown'):
+        try: pl.shutdown(wait=False)
+        except Exception: pass
+    for m, t in changed:
+        if t is None:
+            sys.modules.pop(m, None)
+        elif m in sys.modules:
+            importlib.reload(sys.modules[m])
+    pl = sys.modules.get('playouts')
+    if pl is not None and hasattr(pl, 'warmup'):
+        try: pl.warmup()
+        except Exception: pass
+    return True
 
 
 def default_goal(s):
@@ -1152,21 +1174,21 @@ GOAL_TEXT = {'kiss': 'Goal: win a showdown in which you play Pukey Kiss (any tur
 PLAYOUTS = True   # judge the top moves by whole simulated showdowns (search.py)
 
 
-def advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
+def advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False, a=None):
     """the turn's best line. depth 2 (the live advice) re-ranks the top lines by playing whole showdowns forward"""
     g = default_goal(s)
     if g != s.get('goal'): s = dict(s, goal=g)
     if s.get('board_settled') is False: return None   # glasses still being shuffled: positions not final yet
     if depth >= 2 and PLAYOUTS and not extra_req:
         try:
-            _fresh(('game', 'search', 'sim', 'mcts', 'endgame'))
+            _fresh(PLANNER_MODULES)
             import search
             prog = live_progress() or {}
-            a, res = search.best_move(s, prog, cool_off_used=cool_off_used)
+            a, res = search.best_move(s, prog, cool_off_used=cool_off_used, a=a)
             if a: return a
         except Exception:
             import traceback; traceback.print_exc()
-    return _advise(s, cool_off_used, extra_req, depth, fast=fast)
+    return a or _advise(s, cool_off_used, extra_req, depth, fast=fast)
 
 
 def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
@@ -1226,8 +1248,8 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
                 if not ok_s:
                     lvls.append(0)
                 else:
-                    base = (h['rank_req'] or [h['req']])[0]
-                    lvls.append(level(h, pcur, pmax) if pcur >= need(base, pmax, h['req_relative']) else 0)
+                    base = (h.get('rank_req') or [h['req']])[0]
+                    lvls.append(level(h, pcur, pmax) if pcur >= need(base, pmax, h.get('req_relative', False)) else 0)
             lvl_cache[(pcur, pmax)] = lvls
         return lvls
 

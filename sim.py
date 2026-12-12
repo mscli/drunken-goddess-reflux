@@ -14,24 +14,70 @@ TRANSFORMS = {
 }
 
 
+RESTRICTIONS = {'BrainFog': dict(RequiredAlcoholAddition=20), 'TrickTax': dict(TrickUseCoinCost=100)}
+_RULE_K = None
+_RULE_DATA = ({}, {})
+
+
+def _fallback_modifiers():
+    out = {}
+    for key, rules in TRANSFORMS.items():
+        out[key] = dict(AdditionalTransformRules=[dict(
+            SourceType=kind, SourceAlcoholType=source if kind == 1 else 0,
+            SourceDrink=f'DA_Drink_{source:04d}' if kind == 0 else None,
+            TargetDrink=f'DA_Drink_{target:04d}', Rate=rate, bRequireTargetUnlocked=False) for kind, source, target, rate in rules])
+    out['SuddenDeath'] = dict(AllowedAlcohols=[5, 9], TemporarilyDrawableDrinks=['DA_Drink_0040'])
+    out['Chaser']['TemporarilyDrawableDrinks'] = ['DA_Drink_0030']
+    return out
+
+
+def rule_data():
+    """({ability: drink-draw modifier}, {ability: trick restriction}) for the Blueprint rule abilities: read from the
+    rule CDOs in knowledge.json's rule_abilities (python knowledge.py --import-paks) when present, else the same
+    numbers as constants. Cached per loaded knowledge.json."""
+    global _RULE_K, _RULE_DATA
+    import advisor
+    k = advisor.K or {}
+    if k is _RULE_K: return _RULE_DATA
+    mods, restr = _fallback_modifiers(), {a: dict(r) for a, r in RESTRICTIONS.items()}
+    for cls, cdo in (k.get('rule_abilities') or {}).items():
+        if not isinstance(cdo, dict): continue
+        key = cls.removesuffix('_C').split('_')[-1]
+        m = cdo.get('Modifier')
+        if isinstance(m, dict):
+            mod = {}
+            if m.get('AdditionalTransformRules'):
+                mod['AdditionalTransformRules'] = [dict(
+                    SourceType=t.get('SourceType', 0), SourceAlcoholType=t.get('SourceAlcoholType', 0) if t.get('SourceType') == 1 else 0,
+                    SourceDrink=t.get('SourceDrink') if t.get('SourceType', 0) == 0 else None,
+                    TargetDrink=t.get('TargetDrink'), Rate=t.get('Rate', 0), bRequireTargetUnlocked=bool(t.get('bRequireTargetUnlocked')))
+                    for t in m['AdditionalTransformRules'] if isinstance(t, dict)]
+            for f in ('AllowedAlcohols', 'TemporarilyDrawableDrinks'):
+                if m.get(f): mod[f] = list(m[f])
+            if mod: mods[key] = mod
+        r = cdo.get('Restriction')
+        if isinstance(r, dict) and key in restr:
+            restr[key] = {f: v for f, v in r.items() if f in restr[key]} or restr[key]
+    _RULE_K, _RULE_DATA = k, (mods, restr)
+    return _RULE_DATA
+
+
 def drink_modifier(s):
     live = s.get('drink_draw') or {}
     if live.get('AllowedAlcohols') or live.get('AdditionalTransformRules'): return live
     mod = dict(live)
     seen = set()
+    mods = rule_data()[0]
     for name, _ in s.get('fam_effects') or []:
         key = name.removesuffix('_C').split('_')[-1]
         if key in seen: continue
         seen.add(key)
-        if key == 'SuddenDeath':
-            mod.update(AllowedAlcohols=[5, 9], TemporarilyDrawableDrinks=['DA_Drink_0040'])
-        if key == 'Chaser':
-            mod['TemporarilyDrawableDrinks'] = ['DA_Drink_0030']
-        for kind, source, target, rate in TRANSFORMS.get(key, ()):
-            mod.setdefault('AdditionalTransformRules', []).append(dict(
-                SourceType=kind, SourceAlcoholType=source if kind == 1 else 0,
-                SourceDrink=f'DA_Drink_{source:04d}' if kind == 0 else None,
-                TargetDrink=f'DA_Drink_{target:04d}', Rate=rate, bRequireTargetUnlocked=False))
+        m = mods.get(key)
+        if not m: continue
+        for f in ('AllowedAlcohols', 'TemporarilyDrawableDrinks'):
+            if f in m: mod[f] = list(m[f])
+        for t in m.get('AdditionalTransformRules') or ():
+            mod.setdefault('AdditionalTransformRules', []).append(dict(t))
     return mod
 
 
@@ -140,8 +186,10 @@ def with_rules(s, abilities, rng=None, prog=None):
     for a, m in abilities:
         if a == 'ReverseGlassSelect': s2['reverse_select'] = True
         elif a == 'MultiplyCostCoin': s2['coin_use_mult'] = m
-        elif a == 'BrainFog': s2['trick_restriction']['RequiredAlcoholAddition'] = (s2['trick_restriction'].get('RequiredAlcoholAddition') or 0) + 20
-        elif a == 'TrickTax': s2['trick_restriction']['TrickUseCoinCost'] = 100
+        elif a == 'BrainFog':
+            add = rule_data()[1]['BrainFog'].get('RequiredAlcoholAddition', 20)
+            s2['trick_restriction']['RequiredAlcoholAddition'] = (s2['trick_restriction'].get('RequiredAlcoholAddition') or 0) + add
+        elif a == 'TrickTax': s2['trick_restriction']['TrickUseCoinCost'] = rule_data()[1]['TrickTax'].get('TrickUseCoinCost', 100)
         elif a in ('Astakila', 'HalveFamAlcoholAstequila'):
             s2['fam']['cur'] //= 2
         elif a in ('LockRandomTrickType', 'ChangeAllTricksRandom', 'ReplaceRandomTrick', 'Hangover', 'SealRandomTricks'):
