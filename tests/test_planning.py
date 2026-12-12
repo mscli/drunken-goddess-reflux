@@ -98,7 +98,8 @@ class Shelf(unittest.TestCase):
         self.assertEqual(planner.shelf_advice(s, self.prog), ['> Lock In (15 / 15 / 3), then take the 3 -> wins (+192 coins)'])
 
     def test_change_when_every_glass_busts(self):
-        import planner
+        import planner, knowledge
+        if not knowledge.load().get('cards'): self.skipTest('needs knowledge.json from the game')
         s = self.snap((2, 13), (60, 78), [1, 1, 1])
         s['deck'] = [dict(drink_id=20, alc=15)] * 3
         self.assertIn('> Change (free)', planner.shelf_advice(s, self.prog))

@@ -156,6 +156,7 @@ class Regressions(unittest.TestCase):
 
     def test_prefers_the_house_special_that_gives_a_card(self):
         # two 1s: Belphemead (60) gives Bell of Confusion at the next draw, Hellmouth gives nothing special
+        if not (advisor.K or {}).get('cards'): self.skipTest('needs knowledge.json from the game')
         s = snap((12, 24), (60, 72), [1, 1, 5])
         s['glasses'][1]['drink_id'] = 60
         self.assertEqual(advisor.advise(s)['best'].take, 1)
