@@ -8,8 +8,8 @@ import advisor, game, search
 from test_advisor import snap
 from test_search import PROG, needs_data
 
-# Baseline SHA-256 digests recorded before speed optimizations (300 playouts + 108 advise checks)
-BASELINE_PLAYOUTS_SHA256 = '66ab9f218b8dccf941ee8a80c01e0b1ce93b000269574d70ad0dc6f9f8e807a0'
+# Baseline SHA-256 digests: playouts re-recorded after switching choose_board to exact stopping bars over self.boards
+BASELINE_PLAYOUTS_SHA256 = 'b298ea2298d4f3f44e51dfa0adb859bdf2c5e71795a6797fea8713257ca2b2a2'
 BASELINE_ADVISE_SHA256 = '6dbdc3ca9b1929723238e5c4afb8cb37e6b5992ef27a9bdc76189fc63b2815ee'
 
 

@@ -1,7 +1,7 @@
 """Move choice by whole-showdown playouts: every candidate move for this turn is followed by many simulated
 showdowns (game.Game) played to the end, with the same random numbers for every move so the comparison is fair.
 A move's value is how often the showdown is won, minus the run-long cost of any max it gives up."""
-import random, time
+import itertools, math, random, time
 import advisor, game, knowledge, planner
 
 LOSS, DRAW, WIN = 0.0, 0.35, 1.0
@@ -32,7 +32,7 @@ def best_move(s, prog, cool_off_used=0, seed=7, **kw):
     """returns (advise() result with 'best' replaced by the playout winner, [(line, win%, value)])"""
     if SEARCH == 'mcts':
         import mcts
-        options = {k: kw[k] for k in ('budget', 'workers', 'stratify', 'n_max') if k in kw}
+        options = {k: kw[k] for k in ('budget', 'max_budget', 'workers', 'stratify', 'n_max') if k in kw}
         return mcts.best_move(s, prog, cool_off_used=cool_off_used, seed=seed, **options)
     return flat_move(s, prog, cool_off_used, seed=seed, **kw)
 
@@ -154,3 +154,118 @@ def rule_swap_gain(s, prog, offer_ab, others, n=400, seed=17, cost=0, budget=3.0
     k = len(diffs); m = sum(diffs) / k
     se = (sum((d - m) ** 2 for d in diffs) / max(1, k - 1) / k) ** 0.5
     return m, wk / k, ws / k, se
+
+
+def best_discard(s, prog, limit, extra, default_drop=None, n=256, seed=19, budget=1.5, k_max=16):
+    """Rank candidate discard subsets by paired whole-showdown playouts, noise-gated against the heuristic default.
+    Returns (chosen_drop_ids_list, stats_dict). Only overrides the default when the gain beats Bonferroni-adjusted noise."""
+    old, advisor.PROGRESS = advisor.PROGRESS, prog
+    try:
+        return _best_discard(s, prog, limit, extra, default_drop=default_drop, n=n, seed=seed, budget=budget, k_max=k_max)
+    finally:
+        advisor.PROGRESS = old
+
+
+def _best_discard(s, prog, limit, extra, default_drop=None, n=256, seed=19, budget=1.5, k_max=16):
+    import mcts
+    t0 = time.time()
+    prog = prog or {}
+    goal = advisor.default_goal(s)
+    ctx = advisor.Ctx(dict(s, goal=goal))
+    raw_hand = s.get('hand') or []
+    hand = [{**(game.card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in raw_hand]
+    extra = max(0, min(extra, len(hand)))
+    cids = [h['id'] for h in hand]
+    kiss_keep = goal == 'kiss' and not ctx.kiss_used
+
+    def kv(h):
+        if h['id'] == 9 and kiss_keep: return 99.0
+        return advisor.keep_value(ctx, h)
+
+    # Deduplicate candidate discard sets by discarded card multiset + visibility flags
+    by_key = {}
+    for drop_idx in itertools.combinations(range(len(hand)), extra):
+        key = tuple(sorted((cids[i], bool(hand[i].get('sealed')), bool(hand[i].get('facedown'))) for i in drop_idx))
+        if key not in by_key:
+            by_key[key] = (sum(kv(hand[i]) for i in drop_idx), drop_idx, [cids[i] for i in drop_idx])
+    ranked = sorted(by_key.values(), key=lambda x: x[0])
+    if default_drop is not None:
+        def_key = tuple(sorted(default_drop))
+        pos = next((i for i, x in enumerate(ranked) if tuple(sorted(x[2])) == def_key), None)
+        if pos is not None and pos > 0:
+            ranked.insert(0, ranked.pop(pos))
+    ranked = ranked[:k_max]
+    default_ids = list(ranked[0][2])
+    p, f = s.get('player') or {}, s.get('fam') or {}
+    live = (p.get('max', 0) > 0 and f.get('max', 0) > 0
+            and p.get('cur', 0) < p.get('max', 0) and f.get('cur', 0) < f.get('max', 0))
+    if len(ranked) <= 1 or not live:
+        return default_ids, dict(default_drop=default_ids, override=False, gain=0.0, se=0.0,
+                                 win_best=0.0, win_default=0.0, playouts=0, candidates=len(ranked),
+                                 samples=0, secs=time.time() - t0)
+
+    reward = math.floor(game.DISCARD_COINS * extra * planner.gain_multiplier(s))
+    live_glasses = [g for g in (s.get('glasses') or []) if not g.get('selected_by')]
+    s0 = dict(s, glasses=list(s['glasses']) if len(live_glasses) >= 3 else [],
+              coins=min(999, s.get('coins', 0) + reward), goal=goal, hand_limit_total=limit)
+    boards = boards_for(s0, prog)
+    cands = []
+    for _, drop_idx, drop_cids in ranked:
+        drop_set = set(drop_idx)
+        kept = [hand[j] for j in range(len(hand)) if j not in drop_set]
+        cands.append(dict(drop=list(drop_cids), state=dict(s0, hand=kept), vals=[], wins=0, dropped=False))
+
+    def paired_diff(a, b):
+        m = min(len(a['vals']), len(b['vals']))
+        if m < 2: return 0.0, 1.0, m
+        d = [a['vals'][j] - b['vals'][j] for j in range(m)]
+        md = sum(d) / m
+        var = (sum((v - md) ** 2 for v in d) + mcts.PRIOR_N * mcts.PRIOR_VAR) / (m - 1 + mcts.PRIOR_N)
+        return md, math.sqrt(var / m), m
+
+    z_close = mcts.z_many(mcts.Z_CLOSE, len(cands) - 1)
+    z_drop = max(mcts.Z_DROP, z_close)
+    played = 0
+    out_of_time = False
+    n_round = 8
+    while True:
+        active = [c for c in cands if not c['dropped']]
+        for i in range(min(n_round, n)):
+            for c in active:
+                if len(c['vals']) <= i:
+                    g = game.Game(c['state'], prog, rng=random.Random(seed * 100003 + i), boards=boards)
+                    r = g.play()
+                    c['vals'].append(playout_value(g, r)); c['wins'] += r == 'win'; played += 1
+                    if time.time() - t0 > budget and len(cands[0]['vals']) >= 4:
+                        out_of_time = True; break
+            if out_of_time: break
+        if len(cands[0]['vals']) < 2: break
+        ready = [c for c in active if len(c['vals']) >= 2]
+        lead = max(ready, key=lambda c: sum(c['vals']) / len(c['vals']))
+        for c in active:
+            if c is lead or c is cands[0]: continue   # always keep heuristic default for paired comparison
+            md, se, m = paired_diff(lead, c)
+            if m >= 8 and md > z_drop * se:
+                c['dropped'] = True
+        rivals = [c for c in active if c is not lead and not c['dropped']]
+        if out_of_time or n_round >= n: break
+        if not rivals and len(lead['vals']) >= 16: break
+        if all(c['dropped'] or c is lead or (paired_diff(c, lead)[0] + z_drop * paired_diff(c, lead)[1] <= mcts.EPS
+                                             and paired_diff(c, lead)[2] >= 16)
+               for c in active):
+            break
+        n_round *= 2
+
+    default_c = cands[0]
+    eligible = [c for c in cands if not c['dropped'] and len(c['vals']) >= 4] or [default_c]
+    lead = max(eligible, key=lambda c: sum(c['vals']) / len(c['vals']))
+    gain, se, m = paired_diff(lead, default_c)
+    override = lead is not default_c and m >= 8 and gain > z_close * se
+    chosen = lead if override else default_c
+    w_best = chosen['wins'] / len(chosen['vals']) if chosen['vals'] else 0.0
+    w_def = default_c['wins'] / len(default_c['vals']) if default_c['vals'] else 0.0
+    return list(chosen['drop']), dict(
+        default_drop=default_ids, override=override, gain=gain, se=se, z=z_close,
+        win_best=w_best, win_default=w_def, playouts=played, candidates=len(cands),
+        samples=m, secs=time.time() - t0,
+    )

@@ -14,7 +14,7 @@ MAX_TURNS = 40
 CHANGE_COINS = 30   # each Change after the free ones costs 30 more (GetRerollCost)
 PAID_CHANGES = 3
 COIN_RESERVE = 300   # coins kept back for rule swaps
-BAR_SAMPLES = 4
+BAR_SAMPLES = 0      # exact stopping bars over self.boards need 0 pilot new_board() draws (playouts._Game uses this)
 
 
 _K_REF = None
@@ -22,6 +22,7 @@ _SPECIAL_DRINKS = frozenset()
 _GAME_LEVELS = {}
 _RULE_ABILITIES = {}
 _BOARDS_CUM_CACHE = {}
+_BOARD_GROUPS_CACHE = {}
 _BOARD_ODDS_CACHE = {}
 
 
@@ -66,6 +67,29 @@ def _boards_cum(boards):
     if len(_BOARDS_CUM_CACHE) > 64: _BOARDS_CUM_CACHE.clear()
     _BOARDS_CUM_CACHE[id(boards)] = (boards, cum)
     return cum
+
+
+def _board_groups(boards):
+    """group boards by score-equivalent glass multisets so choose_board can compute exact stopping bars cheaply"""
+    entry = _BOARD_GROUPS_CACHE.get(id(boards))
+    if entry is not None and entry[0] is boards:
+        return entry[1]
+    grouped = {}
+    reps = {}
+    for p, b in boards:
+        key = tuple(sorted(
+            (g['alc'], bool(g.get('ignore_glass_effects')),
+             g.get('drink_id') == 120, g.get('drink_id') == advisor.AMARETTO_ID)
+            for g in b
+        ))
+        grouped[key] = grouped.get(key, 0.0) + p
+        if key not in reps:
+            reps[key] = b
+    tot = sum(grouped.values()) or 1.0
+    res = [(p / tot, reps[k], any(x[2] for x in k)) for k, p in grouped.items()]
+    if len(_BOARD_GROUPS_CACHE) > 64: _BOARD_GROUPS_CACHE.clear()
+    _BOARD_GROUPS_CACHE[id(boards)] = (boards, res)
+    return res
 
 
 def card(cid, ranks=None):
@@ -139,7 +163,7 @@ class Game:
         self._bctx = None
 
     # ---------- the board ----------
-    def new_board(self):
+    def _ensure_boards(self):
         s = self.s
         dd = s.get('drink_draw') or {}
         if not dd and not s.get('fam_effects'):
@@ -162,7 +186,11 @@ class Game:
                     _BOARD_ODDS_CACHE[bkey] = cached
             self.boards = cached
             self.board_limits = limits
-        boards = self.boards
+        return self.boards
+
+    def new_board(self):
+        s = self.s
+        boards = self._ensure_boards()
         cum = _boards_cum(boards)
         idx = bisect.bisect_left(cum, self.rng.random())
         b = boards[idx if idx < len(boards) else -1][1]
@@ -215,9 +243,23 @@ class Game:
         base = self.change_base()
         used = s.pop('changes_used', 0)
         n = max(0, free + PAID_CHANGES - used)
-        sample = [self.board_score(self.new_board()) for _ in range(BAR_SAMPLES)]
-        bars = [-1e18]   # bars[r]: what a set is worth with r Changes left (optimal stopping on the sample)
-        for _ in range(n): bars.append(sum(max(x, bars[-1]) for x in sample) / len(sample))
+        boards = self._ensure_boards()
+        groups = _board_groups(boards)
+        mult = _abv_mult(s)
+        fcur = s['fam']['cur']
+        scored = []
+        for p, b, has120 in groups:
+            if mult == 1 and not has120:
+                sc = self.board_score(b)
+            else:
+                b2 = [dict(g, alc=(min(99, fcur) if g.get('drink_id') == 120 else g['alc']) * mult) for g in b]
+                sc = self.board_score(b2)
+            scored.append((sc, p))
+        max_sc = max(sc for sc, _ in scored) if scored else -1e18
+        bars = [-1e18]   # bars[r]: exact expected best set with r Changes left (optimal stopping)
+        for _ in range(n):
+            prev = bars[-1]
+            bars.append(min(max_sc, sum(p * (sc if sc > prev else prev) for sc, p in scored)))
         s['glasses'] = self.new_board()
         for k in range(1, n + 1):
             if self.board_score(s['glasses']) >= bars[n - k + 1]: break

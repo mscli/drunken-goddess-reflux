@@ -57,6 +57,21 @@ class Discard(unittest.TestCase):
         self.assertEqual(planner.discard_advice(s, prog), '> Discard Pukey Kiss, Check (hand 9/7)')
         self.assertEqual(planner.discard_advice(dict(s, goal='kiss'), prog), '> Discard Check, Check (hand 9/7)')
 
+    def test_live_discard_advice_uses_search(self):
+        import planner, knowledge
+        if not knowledge.load().get('cards'): self.skipTest('needs knowledge.json from the game')
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_advisor import snap
+        from test_search import PROG
+        s = snap((4, 14), (20, 78), [], [(1, 1, 1), (2, 1, 2), (3, 1, 2), (4, 1, 10),
+                                         (5, 1, 10), (7, 1, 4), (8, 1, 2), (9, 1, -4)])
+        line = planner.discard_advice(s, PROG, use_search=True, budget=0.4)
+        self.assertTrue(line.startswith('> Discard '))
+        self.assertIn('(hand 8/7)', line)
+        fast_line = planner.discard_advice(s, PROG, use_search=False)
+        self.assertTrue(fast_line.startswith('> Discard '))
+        self.assertIn('(hand 8/7)', fast_line)
+
 
 class Bonus(unittest.TestCase):
     def test_challenge_bonus_matches_the_game(self):

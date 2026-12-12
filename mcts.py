@@ -22,6 +22,9 @@ EPS = 0.01        # stop once every line left is surely within this of the best 
 MIN_N = 2         # samples every open state of a line needs before the line can be chosen
 PRUNE_N = 32      # early lucky streaks should not eliminate a move permanently
 PRIOR_N, PRIOR_VAR = 2, 0.25   # 2 pseudo-samples of a coin-flip variance: few samples can't look certain
+BUDGET_MAX = 4.0     # max seconds when the top two lines are within noise and the decision matters
+BUDGET_EARLY = 0.6   # stop early after this many seconds once every arm is open and the leader is clear
+CLOSE_STAKES = 0.03  # minimum plausible value swing (z_drop * se) before extending past budget
 
 
 class Node:
@@ -99,6 +102,37 @@ def se_diff(x, y):
     return math.sqrt(var / m)
 
 
+def time_budget(budget, ready, rivals, z_close, z_drop, k_open, n_arms, max_budget=None):
+    """Adaptive time limit in seconds for live search. Extends up to max_budget (~4 s) when the top two lines
+    are still within noise and the decision matters; shrinks to BUDGET_EARLY once every arm is open and clear."""
+    if not ready:
+        return budget
+    if max_budget is None and not (1.0 <= budget <= 10.0):
+        return budget
+    cap = max(budget, BUDGET_MAX) if max_budget is None else max_budget
+    lead = max(ready, key=Arm.mean)
+    m = lead.mean()
+    if k_open >= n_arms:
+        if not rivals:
+            return min(budget, BUDGET_EARLY)
+        w = lead.win_rate()
+        top_rival = max(rivals, key=Arm.mean)
+        se = se_diff(lead, top_rival)
+        if m - top_rival.mean() > z_drop * se:
+            return min(budget, BUDGET_EARLY)
+        if (w >= 0.98 or w <= 0.02) and (top_rival.mean() - m) + z_close * se <= CLOSE_STAKES:
+            return min(budget, BUDGET_EARLY)
+    if rivals and cap > budget:
+        top_rival = max(rivals, key=Arm.mean)
+        se = se_diff(lead, top_rival)
+        gap = m - top_rival.mean()
+        z_cmp = z_many(z_close, len(ready) - 1)
+        w = lead.win_rate()
+        if gap <= z_cmp * se and z_drop * se >= CLOSE_STAKES and (0.05 < w < 0.95 or se >= 0.02):
+            return cap
+    return budget
+
+
 def best_move(s, prog, *args, **kw):
     """same shape as search.best_move: (advise() result with 'best' set, [(line, win rate, value)]). Local playouts
     and the workers both read the progress this search was given (soul offsets, goal, endings seen)"""
@@ -110,9 +144,10 @@ def best_move(s, prog, *args, **kw):
 
 
 def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0=6, z_drop=Z_DROP, z_close=Z_CLOSE,
-               eps=EPS, a=None, stratify=True, workers=None):
+               eps=EPS, a=None, stratify=True, workers=None, max_budget=None):
     t0 = time.perf_counter()
-    deadline = t0 + budget - min(0.06, budget * 0.1)
+    limit = budget
+    deadline = t0 + limit - min(0.06, limit * 0.1)
     s = dict(s, goal=advisor.default_goal(s))
     a = a or advisor._advise(dict(s), cool_off_used=cool_off_used, depth=2)
     if not a: return None, []
@@ -158,7 +193,7 @@ def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k
     # lines join in the solver's order, the open set doubling each round: when playouts are slow the time goes to
     # the solver's top lines instead of a thin spread over all of them
     # a line is dropped only beyond the bar of the final noise rule, which then never brings it back
-    n, k_open, dropped, played, out_of_time = n0, k0, set(), 0, False
+    n, k_open, dropped, played = n0, k0, set(), 0
     z_d = max(z_drop, z_many(z_close, len(arms) - 1))
     while True:
         active = [x for x in arms[:k_open] if id(x) not in dropped]
@@ -175,20 +210,27 @@ def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k
             nd.vals.append(value)
             nd.wins += wins
             played += count
-        out_of_time = time.perf_counter() >= deadline
+        round_cut = time.perf_counter() >= deadline or any(len(nd.vals) < k for k, nd in todo)
         ready = [x for x in active if x.ready()]
         if not ready: break
         lead = max(ready, key=Arm.mean)
         m = lead.mean()
-        if n >= PRUNE_N and not out_of_time:
+        if n >= PRUNE_N and not round_cut:
             dropped |= {id(x) for x in ready if x is not lead and m - x.mean() > z_d * se_diff(lead, x)}
         rivals = [x for x in active if x is not lead and id(x) not in dropped]
-        if out_of_time or n >= n_max: break
-        if k_open >= len(arms):
+        new_limit = time_budget(budget, ready, rivals, z_close, z_drop, k_open, len(arms), max_budget)
+        extended = new_limit > limit
+        limit = new_limit
+        deadline = t0 + limit - min(0.06, limit * 0.1)
+        runner.deadline = deadline
+        out_of_time = time.perf_counter() >= deadline or (round_cut and not extended)
+        if out_of_time or (not round_cut and n >= n_max): break
+        if not round_cut and k_open >= len(arms):
             if not rivals and n >= 16: break
             if (n >= PRUNE_N or not nodes) and all(
                     x.ready() and x.mean() - m + z_drop * se_diff(lead, x) <= eps for x in rivals): break
-        n, k_open = min(n_max, n * 2), k_open * 2
+        if not round_cut:
+            n, k_open = min(n_max, n * 2), k_open * 2
     # the noise rule: the playouts overrule the solver's ranking only beyond their noise. Among the lines within
     # z standard errors of the best, the solver's favourite stands; z rises with the number of lines compared
     ready = sorted((x for x in arms if x.ready()), key=lambda x: -x.line.score) or arms[:1]
@@ -202,7 +244,7 @@ def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k
     notes = [x for x in a['notes'] if 'chance this finishes' not in x]
     notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (' (counting only Kiss wins)' if s.get('goal') == 'kiss' else ''))
     stats = dict(playouts=played, rounds=n, arms=len(arms), states=len(nodes), open=min(k_open, len(arms)),
-                 left=len(arms) - len(dropped), secs=time.perf_counter() - t0, workers=runner.count,
+                 left=len(arms) - len(dropped), secs=time.perf_counter() - t0, budget=limit, workers=runner.count,
                  se={id(x.line): math.sqrt(x.var()) for x in arms},   # standard error of each line's value
                  judged=judged)   # the lines with enough playouts to be chosen
     return dict(a, best=lead.line, playouts=res, notes=notes, search=stats), res
