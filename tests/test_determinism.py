@@ -8,9 +8,10 @@ import advisor, game, search
 from test_advisor import snap
 from test_search import PROG, needs_data
 
-# Baseline SHA-256 digests recorded before speed optimizations (300 playouts + 108 advise checks)
-BASELINE_PLAYOUTS_SHA256 = '66ab9f218b8dccf941ee8a80c01e0b1ce93b000269574d70ad0dc6f9f8e807a0'
-# re-recorded for Doping's Liver per glass drunk that turn (it no longer needs an earlier glass in the showdown)
+# Baseline SHA-256 digests: playouts re-recorded after switching choose_board to exact stopping bars over self.boards,
+# then for draws that restart the showdown (game.DRAW_RESTARTS); advise re-recorded for Doping's Liver per glass
+# drunk that turn (it no longer needs an earlier glass in the showdown)
+BASELINE_PLAYOUTS_SHA256 = '9a68f8d374dae7f406f42e1e036df1f0e11ff54ff8aeb6de67044e293845c6fe'
 BASELINE_ADVISE_SHA256 = 'c85cf728166a70e90a38df15aa1e491ab9b243c00719b08bf05e860ba11626c5'
 
 

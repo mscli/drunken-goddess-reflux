@@ -301,23 +301,40 @@ def shelf_advice(snap, prog):
     return [f'> Lock In ({vals}){plan}{bonus}']
 
 
-def discard_advice(snap, prog):
-    """Over the hand limit the game makes you discard (20 coins each). Keep the cards worth most to you, in the
-    order the simulated player discards (advisor.keep_value): first cards whose lowest requirement you can't reach
-    without busting, then by CARD_KEEP (with the overlay a Check is nearly worthless)."""
-    limit = (prog.get('BaseHandLimit') or snap.get('hand_limit') or 0) + sum(
-        (prog.get(k) or {}).get('HandLimitBonus') or 0 for k in ('CachedPassiveTotals', 'ActiveRoundTotals'))
+def discard_advice(snap, prog, use_search=True, budget=1.5):
+    """Over the hand limit the game makes you discard (20 coins each). On a live snapshot, ranks candidate
+    discard sets by paired whole-showdown playouts (noise-gated against advisor.keep_value)."""
+    prog = prog or {}
+    limit = (prog.get('BaseHandLimit') or snap.get('hand_limit') or 0) + \
+        ((prog.get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0) + \
+        ((prog.get('ActiveRoundTotals') or {}).get('HandLimitBonus') or 0)
     hand = snap.get('hand') or []
     extra = len(hand) - limit
     if not limit or extra <= 0: return None
-    kiss = advisor.default_goal(snap) == 'kiss'
-    ctx = advisor.Ctx(snap) if snap.get('player') and snap.get('fam') else None
-
-    def keep(h):
-        h = dict(h, id=advisor.card_id(h))
-        if kiss and h['id'] == 9: return 99   # a Pukey Kiss win is needed
-        if ctx and 'rank_req' in h and 'req_relative' in h: return advisor.keep_value(ctx, h)
-        return advisor.CARD_KEEP.get(h['id'], 0.5)
-    order = sorted(hand, key=keep)
-    names = [advisor.card_name(advisor.card_id(h)) for h in order[:extra]]
-    return f"> Discard {', '.join(names)} (hand {len(hand)}/{limit})"
+    goal = advisor.default_goal(snap)
+    if snap.get('player') and snap.get('fam'):
+        ctx = advisor.Ctx(dict(snap, goal=goal))
+        kiss_keep = goal == 'kiss' and not ctx.kiss_used
+        def keep_key(h):
+            cid = advisor.card_id(h)
+            if cid == 9 and kiss_keep: return 99.0
+            e = advisor.card_entry(cid) or {}
+            return advisor.keep_value(ctx, {**e, **h, 'id': cid})
+        order = sorted(hand, key=keep_key)
+    else:
+        keep = dict(advisor.CARD_KEEP)
+        if goal == 'kiss': keep[9] = 99   # a Pukey Kiss win is needed
+        order = sorted(hand, key=lambda h: keep.get(advisor.card_id(h), 0.5))
+    drop_ids = [advisor.card_id(h) for h in order[:extra]]
+    note = ''
+    if use_search and snap.get('player') and snap.get('fam') and knowledge.load().get('cards'):
+        import search
+        chosen, info = search.best_discard(snap, prog, limit, extra, default_drop=drop_ids, budget=budget)
+        drop_ids = chosen
+        if info.get('override'):
+            if info['win_best'] > info['win_default'] + 0.005:
+                note = f" - win {info['win_best']:.0%} vs {info['win_default']:.0%}"
+            else:
+                note = f" (+{info['gain']:.2f} val)"
+    names = [advisor.card_name(c) for c in drop_ids]
+    return f"> Discard {', '.join(names)} (hand {len(hand)}/{limit}){note}"

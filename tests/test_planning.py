@@ -30,8 +30,9 @@ class RuleOffers(unittest.TestCase):
         if not (knowledge.load().get('game_levels')): self.skipTest('needs knowledge.json from the game')
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from test_advisor import snap
-        # max 15: with a max of 24 the simulated player wins ~98% under any rule, so no swap is worth paying for
-        s = snap((4, 15), (30, 72), [1, 1, 1], [(2, 1, 2), (3, 1, 2), (4, 1, 10), (5, 1, 10)]); s['coins'] = 999
+        # max 12: with more room the simulated player wins ~90% under any rule (a draw restarts the showdown, it is
+        # not a near-loss), so swapping Demon's Decree no longer beats the playouts' noise at max 15
+        s = snap((6, 12), (20, 72), [1, 1, 1], [(2, 1, 2), (3, 1, 2), (4, 1, 10), (5, 1, 10)]); s['coins'] = 999
         s['offer'] = ('DA_FamSkillItem_0013', None)
         self.assertTrue(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
         s['offer'] = ('DA_FamSkillItem_0019', None); s['coins'] = 250   # Trick Tax: not worth 200 of your last coins
@@ -56,6 +57,21 @@ class Discard(unittest.TestCase):
         # self-play: Pukey Kiss (it empties your hand) goes first, then Checks; kept when the ending needs a Kiss win
         self.assertEqual(planner.discard_advice(s, prog), '> Discard Pukey Kiss, Check (hand 9/7)')
         self.assertEqual(planner.discard_advice(dict(s, goal='kiss'), prog), '> Discard Check, Check (hand 9/7)')
+
+    def test_live_discard_advice_uses_search(self):
+        import planner, knowledge
+        if not knowledge.load().get('cards'): self.skipTest('needs knowledge.json from the game')
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_advisor import snap
+        from test_search import PROG
+        s = snap((4, 14), (20, 78), [], [(1, 1, 1), (2, 1, 2), (3, 1, 2), (4, 1, 10),
+                                         (5, 1, 10), (7, 1, 4), (8, 1, 2), (9, 1, -4)])
+        line = planner.discard_advice(s, PROG, use_search=True, budget=0.4)
+        self.assertTrue(line.startswith('> Discard '))
+        self.assertIn('(hand 8/7)', line)
+        fast_line = planner.discard_advice(s, PROG, use_search=False)
+        self.assertTrue(fast_line.startswith('> Discard '))
+        self.assertIn('(hand 8/7)', fast_line)
 
 
 class Bonus(unittest.TestCase):

@@ -96,9 +96,9 @@ class Discard(unittest.TestCase):
         s = board(5, 1, 3, cur=2, mx=10)
         s['hand'][0].update(req=10, rank_req=[10, 22, 34, 46])
         prog = {'BaseHandLimit': 2}
-        self.assertEqual(planner.discard_advice(s, prog), "> Discard Bell of Confusion (hand 3/2)")
+        self.assertEqual(planner.discard_advice(s, prog, use_search=False), "> Discard Bell of Confusion (hand 3/2)")
         prog['ActiveRoundTotals'] = {'HandLimitBonus': 1}
-        self.assertIsNone(planner.discard_advice(s, prog))
+        self.assertIsNone(planner.discard_advice(s, prog, use_search=False))
 
 
 class DrawRestart(unittest.TestCase):
