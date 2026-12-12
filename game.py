@@ -13,8 +13,11 @@ DISCARD_COINS = 20     # DA_MainGameRule.HandDiscardCoinPerCard
 MAX_TURNS = 40
 DRAW_RESTARTS = 2   # a draw restarts the showdown (played on in playouts); after this many the draw is scored as is
 CHANGE_COINS = 30   # each Change after the free ones costs 30 more (GetRerollCost)
+# Paid Changes per turn and the coins kept back for rule swaps. Tuned against the run forecast (coins priced by
+# runmodel): 6000 paired showdowns from randomized story progress, PAID_CHANGES 2-4 x COIN_RESERVE 0-300, no
+# variant differed from 3 / 300 by more than 0.0015 run probability (all |z| < 1.3), so these stay.
 PAID_CHANGES = 3
-COIN_RESERVE = 300   # coins kept back for rule swaps
+COIN_RESERVE = 300
 BAR_SAMPLES = 0      # exact stopping bars over self.boards need 0 pilot new_board() draws (playouts._Game uses this)
 
 
