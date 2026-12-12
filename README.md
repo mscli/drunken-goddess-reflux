@@ -34,7 +34,7 @@ It only **reads** the game's memory and never writes to it or changes any game f
 
 ## The advice panel
 
-- **Your turn:** the cards to play, in order, and the glass to take (also marked `TAKE` on the glass). It looks two turns ahead.
+- **Your turn:** the cards to play, in order, and the glass to take (also marked `TAKE` on the glass). It looks two turns ahead. Near the end of a showdown (Femme within two strong glasses of her limit) the last two turns are solved exactly: every outcome, draw, rule and next set is enumerated, and the note says how much of the paths that settled.
 - **Change / Lock In:** on the shelf screen, whether to Change (exact odds over every possible set, including the Challenge Bonus coins) and which glass to take after Lock In.
 - **Rule offers:** whether paying to swap Femme's rule is worth it, judged by playing out simulated showdowns with and without it.
 - **Heaven or Hell:** while the coin spins, `PRESS NOW` when the face you want is up.

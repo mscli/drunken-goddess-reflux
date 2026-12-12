@@ -123,6 +123,11 @@ class Game:
         base = override if override and override > 0 else gl.get('RerollCostBase', CHANGE_COINS)
         return base * (self.s.get('coin_use_mult') or 1) * advisor.hard_mult(self.s, 'DrinkRerollCostMultiplier')
 
+    def free_changes(self):
+        """Changes a turn gives for free: the first one (GetRerollCost) plus the souls' bonus"""
+        return 1 + int(((self.prog.get('CachedPassiveTotals') or {}).get('FreeChangeCountBonus') or 0)
+                       + ((self.prog.get('ActiveRoundTotals') or {}).get('FreeChangeCountBonus') or 0))
+
     def choose_board(self):
         """Lock In or Change, like a good player: keep a set only when it beats what the Changes left can expect.
         The first Change of a turn is free (GetRerollCost) and souls add free ones; later ones cost
@@ -130,8 +135,7 @@ class Game:
         glasses (the old rule) kept 5 / 5 / 5 at a max of 10: from the player's low-max showdowns it won 29%,
         this rule 54% (the player won 5 of those 7)."""
         s = self.s
-        free = 1 + int(((self.prog.get('CachedPassiveTotals') or {}).get('FreeChangeCountBonus') or 0)
-                       + ((self.prog.get('ActiveRoundTotals') or {}).get('FreeChangeCountBonus') or 0))
+        free = self.free_changes()
         base = self.change_base()
         used = s.pop('changes_used', 0)
         n = max(0, free + PAID_CHANGES - used)
@@ -245,8 +249,9 @@ class Game:
     def draw_base(self, hand):
         return self.rng.choices((1, 2, 3), weights=advisor.draw_weights(hand))[0]
 
-    def random_rule(self):
-        """Femme's rule offer, as the game's SelectRandomFamSkillItem picks it (read from its code):
+    def rule_offers(self):
+        """Femme's rule offer distribution [(probability, abilities)], as the game's SelectRandomFamSkillItem picks it
+        (read from its code):
         - a rule is eligible if enabled, its required drinks / number of unlocked specials are met, and Femme is
           at or above its RequiredFamAlcoholPercent (Astaquila: drink 120 - unlocked with the Goddess Fragment - and 50%)
         - a pair is offered with chance FamSkillComboBaseChance x her cur/max (pairs come late in a showdown)
@@ -265,11 +270,25 @@ class Game:
         combos = [((x['SkillItem'], x['PartnerSkillItem']), x['Weight'] * scale(x.get('WeightScaling')))
                   for x in gl.get('FamSkillCombos') or [] if not x.get('bRandomPair') and ok(x['SkillItem']) and ok(x['PartnerSkillItem'])]
         pool = [(a, w) for a, w in pool if w > 0]; combos = [(a, w) for a, w in combos if w > 0]
-        cc = min(max(gl.get('FamSkillComboBaseChance') or 0, 0.0), 1.0) * ratio
-        src = combos if combos and self.rng.random() < cc else pool
-        if not src: return []
-        assets = self.rng.choices([a for a, w in src], weights=[w for a, w in src])[0]
-        return [x for a in assets for x in planner.rule_abilities(k, a)]
+        cc = min(max(gl.get('FamSkillComboBaseChance') or 0, 0.0), 1.0) * ratio if combos else 0.0
+        out = []
+        for src, share in ((combos, cc), (pool, 1 - cc)):
+            if share <= 0: continue
+            tw = sum(w for a, w in src)
+            if tw <= 0: out.append((share, [])); continue   # nothing to offer on this branch: no rule
+            for assets, w in src:
+                out.append((share * w / tw, [x for a in assets for x in planner.rule_abilities(k, a)]))
+        return out
+
+    def random_rule(self):
+        """one rule offer drawn from rule_offers() (one random number, cumulative)"""
+        offers = self.rule_offers()
+        if not offers: return []
+        r, acc = self.rng.random(), 0.0
+        for p, ab in offers:
+            acc += p
+            if r <= acc: return ab
+        return offers[-1][1]
 
     def play(self):
         for _ in range(MAX_TURNS):
