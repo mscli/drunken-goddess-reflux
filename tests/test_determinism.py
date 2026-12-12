@@ -4,15 +4,14 @@ import hashlib, json, os, random, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import advisor, game, search
+import advisor, game, search, runmodel, routes
 from test_advisor import snap
 from test_search import PROG, needs_data
 
-# Re-recorded after fast/full parity checks for Cool Off, LP and trip risk.
-# 550 seeded playouts and 118 solver checks across both depths.
-# Re-recorded for weighted rule pairs, hand effects, drink transforms and Double's gauge multiplier.
-BASELINE_PLAYOUTS_SHA256 = '2b6b264fe2aaba6edfd75f3df17d1a469b248ec29bc58c1a0eb019094eed2566'
-BASELINE_ADVISE_SHA256 = '52027abd70bf5d792328a9a072f7cd351d6cb89a8808793c5a10d0be3ec34058'
+# Re-recorded after fast/full parity checks for all routes and Challenge.
+# 1100 seeded playouts and 140 solver checks across both depths.
+BASELINE_PLAYOUTS_SHA256 = '2ad775690c69d40f978233cae4a41570ec598848ba24fa27faef203ec2cafffe'
+BASELINE_ADVISE_SHA256 = '19f7fe9d17a35d95b11f18c9ea658bad824aa19d0861d44d6ca373e1dd78791d'
 
 
 def _playout_states():
@@ -40,6 +39,13 @@ def _playout_states():
         dict(snap((4, 5), (10, 72), [11] * 3), lives=0),
         dict(snap((4, 5), (10, 72), [11] * 3), lives=1),
     ])
+    for route in routes.ENDINGS:
+        level = 5 if route == 11 else 4 if route in (9, 10) else 3
+        p = dict(PROG, CurrentGameLevel=level, CurrentLevelWinCount=98 if level == 5 else 1,
+                 CurrentAlcoholMax=15, CurrentLP=2, CurrentCoins=300)
+        state = snap((12, 15), (65, 72), [1, 5, 9], [(3, 1, 2), (2, 1, 2), (9, 1, -4)])
+        states.append(dict(state, goal=routes.goal(route, p), route=route, game_level=level,
+                           coins=300, _forecast=runmodel.forecast(p, route)))
     return states
 
 
@@ -114,11 +120,12 @@ class Determinism(unittest.TestCase):
     def test_seeded_playouts_bit_for_bit(self):
         needs_data(self)
         states = _playout_states()
-        boards_list = [search.boards_for(s, PROG) for s in states]
+        boards_list = [search.boards_for(s, s['_forecast'].p if s.get('_forecast') else PROG) for s in states]
         results = []
         for si, (s, boards) in enumerate(zip(states, boards_list)):
             for seed in range(50):
-                g = game.Game(s, PROG, rng=random.Random(si * 10000 + seed), boards=boards)
+                prog = s['_forecast'].p if s.get('_forecast') else PROG
+                g = game.Game(s, prog, rng=random.Random(si * 10000 + seed), boards=boards)
                 r = g.play()
                 results.append((
                     si, seed, r, g.turns, g.perm_lost, g.kiss_win,

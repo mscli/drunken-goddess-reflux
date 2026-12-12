@@ -163,6 +163,8 @@ def _below_normal():
     try:
         import ctypes
         k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
         k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)   # BELOW_NORMAL_PRIORITY_CLASS
     except Exception:
         pass
@@ -177,7 +179,7 @@ def _start(count):
     global _pool, _capacity, _disabled
     pool = None
     try:
-        pool = ProcessPoolExecutor(count, mp_context=mp.get_context('spawn'))
+        pool = ProcessPoolExecutor(count, mp_context=mp.get_context('spawn'), initializer=_below_normal)
         for f in [pool.submit(_warm) for _ in range(count)]: f.result()
         _capacity, _pool = count, pool
     except Exception:

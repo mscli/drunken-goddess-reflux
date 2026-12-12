@@ -9,9 +9,9 @@ def log(msg):
     except OSError: pass
 from ue import UE
 import importlib, sys
-import reflect, state as state_mod, advisor, planner, knowledge, verify, routes, souls, modes, json, threading
+import reflect, state as state_mod, advisor, planner, knowledge, verify, routes, souls, modes, runmodel, json, threading
 State = state_mod.State
-RELOADABLE = ('reflect', 'state', 'knowledge', 'modes', 'advisor', 'planner', 'souls', 'routes', 'verify')
+RELOADABLE = ('reflect', 'state', 'knowledge', 'modes', 'runmodel', 'advisor', 'planner', 'souls', 'routes', 'verify')
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 user32 = ctypes.windll.user32
@@ -245,6 +245,8 @@ def main():
         log_search(prog)
         # between showdowns: the soul on offer, the best souls to look for, and the route checklist
         out = []
+        estimate = runmodel.summary(prog, tgt)
+        if estimate: out.append(estimate)
         out += souls.bar_advice(prog, tgt)
         if tgt:
             out.append(f"Route: {dict(routes.picker(prog)).get(tgt)}")
@@ -303,6 +305,9 @@ def main():
                         lines = routes.warnings(prog, tgt) + bar_lines(prog, tgt, co)
                     elif tgt:
                         lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")
+                    if adv and snap['glasses']:
+                        stake = runmodel.summary(prog, tgt, snap)
+                        if stake: lines.append(stake)
                     if state.get('offer_line'): lines.append(state['offer_line'])
                     try:
                         da = planner.discard_advice(snap, prog)

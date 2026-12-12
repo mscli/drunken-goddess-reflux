@@ -309,6 +309,11 @@ class Game:
             for g, x in zip(b, (-26, 0, 26)): g['loc'] = (x, 0, 0)
         return b
 
+    def policy_state(self):
+        f = self.s.get('_forecast')
+        if f is None or f.policy is f: return self.s
+        return dict(self.s, _forecast=f.policy)
+
     def board_score(self, b):
         """how good a set is for this turn: the solver's best plain take (cards left out to keep playouts fast; scoring
         with the hand was 4x slower for no measured gain)"""
@@ -316,7 +321,7 @@ class Game:
         p, f, fe, tr, goal, hard = s['player'], s['fam'], s['fam_effects'], s.get('trick_restriction'), s.get('goal'), s.get('hard')
         bc = self._bctx
         if bc is None or bc[1] is not p or bc[2] is not f or bc[3] is not fe or bc[4] is not tr or bc[5] != goal or bc[6] != self.cool_off_used or bc[7] != hard:
-            bc = self._bctx = (advisor.Ctx(s), p, f, fe, tr, goal, self.cool_off_used, hard)
+            bc = self._bctx = (advisor.Ctx(self.policy_state()), p, f, fe, tr, goal, self.cool_off_used, hard)
         return advisor.plain_board_score(bc[0], b)
 
     def level_data(self):
@@ -527,12 +532,14 @@ class Game:
         return self.rng.choices([a for a, w in src], weights=[w for a, w in src])[0]
 
     def play(self):
-        for _ in range(MAX_TURNS):
+        # Late challenge rounds can need more than 40 drinks even with no draw.
+        limit = max(MAX_TURNS, self.s['fam']['max']) if self.s.get('game_level') == 5 else MAX_TURNS
+        for _ in range(int(limit)):
             r = self.turn()
             if r: return r
         return 'loss'
 
 
 def default_policy(g, s):
-    a = advisor.advise(s, cool_off_used=g.cool_off_used, depth=1, fast=True)
+    a = advisor.advise(g.policy_state(), cool_off_used=g.cool_off_used, depth=1, fast=True)
     return a['best'] if a else None
