@@ -3,8 +3,12 @@ souls, LEVEL data, deck patterns, player LEVEL table, ...), with all reflected p
 help texts. The game loads some assets only when needed (e.g. a LEVEL's data), so each run is merged
 into the existing file: playing further fills in more. Read-only.
 
+Assets the game never loaded in a session (Levels 1, 2 and 5, rules never offered, the rule abilities' numbers, ...)
+can be added from an offline extraction of the game's packages (--import-paks): it only adds what the live reads lack.
+
 usage: python knowledge.py            build/merge knowledge.json and print a summary
-       python knowledge.py --summary  print the summary of the existing file"""
+       python knowledge.py --summary  print the summary of the existing file
+       python knowledge.py --import-paks [FILE]   merge an offline extraction (FILE or $DGR_PAKS_IMPORT)"""
 import json, os, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -80,6 +84,7 @@ def build(u=None):
             kv = str(d.get(key)) if key else nm
             sect = k.setdefault(sec, {})
             sect[kv] = merge(sect.get(kv, {}), d)
+            sect[kv].pop('_source', None)   # read live now: no longer only from the package extraction
             found += 1
         elif r.cname(o) == 'DataTable' and not nm.startswith('Default__'):
             rs = u.p.u64(o + 0x28)
@@ -95,6 +100,35 @@ def build(u=None):
     return k, found
 
 
+def import_paks(src, path=None):
+    """merge an offline extraction of the game packages into knowledge.json.
+    src: a JSON file {section: {key: asset}} in knowledge.json's format. Adds the sections and assets knowledge.json
+    lacks and refreshes the ones an earlier import added (marked _source='paks'); never touches what the live reads
+    found. Nothing about the source file (its path) is written. Returns (added, refreshed)."""
+    path = path or PATH
+    with open(src, encoding='utf-8') as f: imp = json.load(f)
+    try:
+        with open(path, encoding='utf-8') as f: k = json.load(f)
+    except (OSError, ValueError):
+        k = {}
+    added = refreshed = 0
+    for sec, entries in imp.items():
+        if sec.startswith('_') or not isinstance(entries, dict): continue
+        sect = k.setdefault(sec, {})
+        for key, val in entries.items():
+            if not isinstance(val, dict): continue
+            val = dict(val, _source='paks')
+            old = sect.get(key)
+            if old is None: sect[key] = val; added += 1
+            elif isinstance(old, dict) and old.get('_source') == 'paks' and old != val: sect[key] = val; refreshed += 1
+    meta = k.setdefault('_meta', {})
+    meta['paks_import'] = {'updated': time.strftime('%Y-%m-%d %H:%M'), 'added': added, 'refreshed': refreshed}
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f: json.dump(k, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, path)
+    return added, refreshed
+
+
 def summary(k):
     out = []
     for sec in sorted(s for s in k if not s.startswith('_')):
@@ -108,7 +142,16 @@ def summary(k):
 
 
 if __name__ == '__main__':
+    try: sys.stdout.reconfigure(errors='replace')   # names in other scripts on a console without them
+    except (AttributeError, ValueError): pass
     if '--summary' in sys.argv:
+        print(summary(load())); sys.exit()
+    if '--import-paks' in sys.argv:
+        i = sys.argv.index('--import-paks')
+        src = sys.argv[i + 1] if len(sys.argv) > i + 1 else os.environ.get('DGR_PAKS_IMPORT')
+        if not src: sys.exit('usage: python knowledge.py --import-paks FILE   (or set DGR_PAKS_IMPORT)')
+        a, r = import_paks(src)
+        print(f'{a} assets added, {r} refreshed from the package extraction')
         print(summary(load())); sys.exit()
     k, n = build()
     print(f'{n} assets read -> {PATH}')
