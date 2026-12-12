@@ -35,7 +35,7 @@ class TurnRules(unittest.TestCase):
         s = sim.with_rules(board(1, 4, 5), [('TrickTax', 0), ('MultiplyCostCoin', 3)])
         s['coins'] = 300
         lines = advisor._advise(s, depth=1)['all']
-        self.assertEqual({tuple(l.cards) for l in lines}, {(), (1,), (4,), (5,)})
+        self.assertEqual({tuple(l.cards) for l in lines}, {(), (4,), (5,)})   # Check is no setup: Femme ignores it
         g = game.Game(s)
         g.apply(move(s, 4))
         self.assertEqual(g.s['coins'], 0)
@@ -148,19 +148,30 @@ class TurnRules(unittest.TestCase):
         self.assertEqual(g.s['hand'], [dict(id=1)])
         self.assertTrue(advisor.Ctx(g.s).kiss_used)
 
-    def test_high_rank_still_flips_and_forced_face_keeps_its_draws(self):
+    def test_coin_face_is_chosen_at_every_rank_and_forced_line_keeps_its_draws(self):
         s = board(8, 2)
         s['hand'][0].update(rank_req=[1, 2, 3, 4], level=4)
-        line = next(l for l in advisor._advise(s, depth=1)['all'] if 8 in l.cards)
-        water, hell = line.faces
-        # a timed coin: the face the line wants lands COIN_HIT of the time (the human never missed it in the log)
-        p_water = advisor.COIN_HIT if line.want == 'Water' else 1 - advisor.COIN_HIT
-        self.assertAlmostEqual(sum(o[0] for o in line.outs[:len(water.outs)]), p_water)
-        hell.gain = (5, 0)
-        i = len(water.outs)
-        forced = mcts._forced(line, line.outs[i], i)
+        hoh = [l for l in advisor._advise(s, depth=1)['all'] if 8 in l.cards]
+        self.assertEqual({advisor.coin_want(l) for l in hoh}, {'Water', 'Hellspirytus'})
+        line = next(l for l in hoh if advisor.coin_want(l) == 'Hellspirytus')
+        self.assertFalse(hasattr(line, 'faces'))
+        self.assertAlmostEqual(sum(o[0] for o in line.outs), 1.0)
+        line.gain = (5, 0)
+        forced = mcts._forced(line, line.outs[0], 0)
         self.assertEqual(forced.gain, (5, 0))
-        self.assertEqual(forced.cards, hell.cards)
+        self.assertEqual(forced.cards, line.cards)
+
+    def test_kiss_drops_the_livers_queued_the_same_turn(self):
+        # ApplyReplaceHandOnDraw (4dab890): a pending Pukey Kiss empties the hand and clears DrawCardEffects but itself
+        s = board(9, 4, cur=27)
+        s['hand'][0].update(rank_req=[-4, -3, -2, -1], req_relative=True)
+        s['ranks'] = {'9': 3}
+        g = game.Game(s)
+        line = move(s, 9)
+        line.livers = (2,)
+        with patch.object(game, 'card', side_effect=lambda i: dict(id=i)):
+            g.apply(line)
+        self.assertEqual(g.s['hand'], [dict(id=1)])
 
     def test_draw_decay_from_predraw_hand(self):
         with patch.object(advisor, 'K', {'cards': {'2': dict(RandomDrawRate=1, HandCountDrawDecay=.7)}}):

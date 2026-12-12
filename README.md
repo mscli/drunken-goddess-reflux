@@ -37,12 +37,12 @@ It only **reads** the game's memory and never writes to it or changes any game f
 - **Your turn:** the cards to play, in order, and the glass to take (also marked `TAKE` on the glass). It looks two turns ahead.
 - **Change / Lock In:** on the shelf screen, whether to Change (exact odds over every possible set, including the Challenge Bonus coins) and which glass to take after Lock In.
 - **Rule offers:** whether paying to swap Femme's rule is worth it, judged by playing out simulated showdowns with and without it.
-- **Heaven or Hell:** while the coin spins, `PRESS NOW` when the face you want is up.
+- **Heaven or Hell:** the advice picks the face (Water or Hellspirytus): the coin is not random, the face is the one showing when you press. While the coin spins, `PRESS NOW` appears a reaction time (0.25 s) before the middle of that face's frames. A higher card rank slows the coin: one turn takes 0.3 s at rank 1, then 0.45, 0.75 and 1.5 s.
 - **Not usable now:** cards blocked by their requirement, Brain Fog, Trick Tax, etc.
 - **Between showdowns:** take or skip the soul on offer, and the best souls to look for.
 - **Model check:** after each turn the tool compares the real result with its prediction (`logs/verify.jsonl` lists any mismatch).
 
-Lines marked `est.` rely on a guess (for example a coin flip); everything else comes from the game's data and code.
+Lines marked `est.` rely on a guess; everything else comes from the game's data and code. That includes Femme's glass pick (uniform among the glasses left) and your card draws.
 
 The overlay is click-through and only draws while the game window is in focus.
 

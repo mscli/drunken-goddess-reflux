@@ -281,9 +281,12 @@ class Game:
         if 9 in line.cards: hand = []
         hand = [dict(h, turns_left=h.get('turns_left', 2) - 1) if h['id'] in advisor.PASSIVE_OFFSETS else h
                 for h in hand if h.get('turns_left', 2) > 1]
-        hand.extend(card(100 + level) for level in line.livers)
-        if line.bonus_chance and self.rng.random() < line.bonus_chance: hand.append(card(1))
         before = list(hand)   # draw weights count the hand as it was before this draw phase
+        # Pukey Kiss queues a replace-hand effect: ApplyReplaceHandOnDraw (4dab890) empties the hand and drops every
+        # other queued draw effect (Doping's Demon's Liver, Breakthrough's bonus Check); its Checks come in line.gain
+        if 9 not in line.cards:
+            hand.extend(card(100 + level) for level in line.livers)
+            if line.bonus_chance and self.rng.random() < line.bonus_chance: hand.append(card(1))
         for c in line.gain:
             if c: hand.append(card(c))
             else:

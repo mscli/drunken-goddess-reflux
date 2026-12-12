@@ -1,11 +1,12 @@
 """Showdown solver. Given a live snapshot (state.py), it enumerates every legal line for this turn:
-cards to play first (Cool Off, Demon's Blessing, Heaven or Hell, Check, Doping), then how the glasses
+cards to play first (Cool Off, Demon's Blessing, Heaven or Hell, Doping), then how the glasses
 are taken (normal pick, Double-Fist, Bell of Confusion, Pukey Kiss, Breakthrough), and scores each line by an
 expectimax over Femme's pick and the next turn's random board.
 
 Exact (read from the game): glass values, card ranks and their numbers, active rules, buffs, requirement
-offsets, trick tax. Estimated (marked "est."): Heaven or Hell's coin flip at all levels (you can time it; see the coin hint).
-Femme's pick is exact: reimplemented from BCS_BartenderSelectGlassAlgorithmDataAsset::SelectGlass."""
+offsets, trick tax, Femme's pick (uniform over the glasses left: GA_Fam_SelectGlass) and the card draws.
+Heaven or Hell is a choice of face, not a flip: the face is fixed by the moment you press (state.coin_face), so each
+face is its own line and the overlay's PRESS NOW hint times the press."""
 import itertools, math, re, sys
 import knowledge
 
@@ -22,7 +23,6 @@ RULE_NAMES = {'MultiplyGlassAlcohol': 'x{m} ABV', 'MultiplyCostCoin': 'x{m} coin
               'BanDrinksUsedThisTurn': 'Drink ban', 'BrainFog': 'Brain Fog', 'SuddenDeath': 'Sudden Death',
               'Astakila': 'Astaquila', 'InfernoSeven': 'Inferno Seven', 'BlessDrinksFamDrank': 'Femme blesses drinks', 'Armageddon': 'Armageddon'}
 POS = ['LEFT', 'MIDDLE', 'RIGHT']
-AMARETTO_ID = 160   # the drink Femme's algorithm grabs on sight (DrinkID checked in her pick code)
 
 # value of keeping a card for later turns (in "Femme intoxication points"), used only as a tie-break cost
 # (also the discard order; self-play found Pukey Kiss - it empties your hand - is the first card to let go)
@@ -39,9 +39,6 @@ def keep_value(ctx, h, mx=None):
     return CARD_KEEP.get(h['id'], 0.5)
 
 
-# Femme pick defaults; overwritten from DA_Fam_SelectGrassAlgorithm when knowledge.json has it
-ALGO = dict(AmarettoPickChance=1.0, CenterGlassLowDegreePickChance=0.5, CenterGlassDegreeThreshold=1,
-            PlayerIntoxicationThreshold=3, FamLimitMargin=5, FamLimitPercentThreshold=0.2)
 OVERKILL_MARGIN = 10
 # Cool Off's max loss is permanent for the whole run (AddAlcoholMax -> PlayerProgress.PersistentAlcoholMaxBonus,
 # read from the game's code): every max point lost shrinks every later showdown, so it is charged at this rate
@@ -51,8 +48,6 @@ PERM_MAX_COST = 25
 def _load_knowledge():
     global OVERKILL_MARGIN
     k = knowledge.load()
-    for v in (k.get('fam_pick') or {}).values():
-        ALGO.update({a: v[a] for a in ALGO if a in v})
     for v in (k.get('main_rule') or {}).values():
         OVERKILL_MARGIN = v.get('OverkillAlcoholMargin', OVERKILL_MARGIN)
     return k
@@ -226,15 +221,11 @@ class Ctx:
         self.kiss_used = s.get('kiss_done', s.get('kiss_used', False))   # read from the game when available
         gs = s.get('glasses')
         if not gs:
-            self.opened = False
             self._has_unopened = False
         elif len(gs) == 3:
-            o0, o1, o2 = bool(gs[0].get('opened')), bool(gs[1].get('opened')), bool(gs[2].get('opened'))
-            self.opened = o0 or o1 or o2
-            self._has_unopened = not (o0 and o1 and o2)
+            self._has_unopened = not (gs[0].get('opened') and gs[1].get('opened') and gs[2].get('opened'))
         else:
-            self.opened = any(g.get('opened') for g in gs)   # a revealed glass switches on her smart rules
-            self._has_unopened = any(not g.get('opened') for g in gs)
+            self._has_unopened = any(not g.get('opened') for g in gs)   # Check needs a glass that is still closed
         pb = P.get('buffs')
         self.p_off = sum(b['value'] for b in pb if is_offset(b)) if pb else 0
         self.f_off = sum(b['value'] for b in fb if is_offset(b)) if fb else 0
@@ -269,10 +260,6 @@ class Ctx:
 
     def fam_needed(self):
         return self._f_needed
-
-    def near_limit(self, fcur):
-        room = self.F['max'] - fcur
-        return room <= ALGO['FamLimitMargin'] or room <= ALGO['FamLimitPercentThreshold'] * self.F['max']
 
     def level(self, h, cur, mx):
         """card level that plays right now: highest owned rank whose requirement you meet (0 = unusable)"""
@@ -316,12 +303,17 @@ class Ctx:
 
 # ---------- Femme's pick (exact) ----------
 def fam_pick(ctx, board, mine):
-    """Femme's glass choice, reimplemented from the game's SelectGlass.
-    board: glasses in the game's array order (dicts with alc, pos, drink_id, placed_by); mine: the ones you took.
-    Returns [(prob, glass)]. Uses each glass's base Alcohol (a Demon's Blessing multiplier is not seen by her)."""
+    """Femme's glass choice: uniform among the glasses nobody has taken. Returns [(prob, glass)].
+    Game code: GA_MainGameState_SelectGlassBartender activates GA_Fam_SelectGlass, which puts every glass of
+    GlassPlacementHandler.GlassesOnBoard whose SelectedBy is unset into Target Glasses and calls Array_Random on it
+    (FMath::RandRange). Nothing else is read: not the ABVs, her or your intoxication, an opened glass (Check), the drink,
+    the position or a rule. The ability's 'Select Algorithm' variable points at DA_Fam_SelectGrassAlgorithm
+    (BCS_BartenderSelectGlassAlgorithmDataAsset::SelectGlass, 4d9d270: centre-glass / near-limit / Amaretto rules),
+    but its graph never calls it. Bell of Confusion makes her pick again among the glasses still unselected.
+    The logs agree: 213 picks, log-likelihood -161.8 uniform vs -165.5 for the old centre-rule model."""
     n_mine = len(mine)
     if n_mine == 0:
-        avail = list(board)
+        avail = board
     elif n_mine == 1:
         m0 = mine[0]
         avail = [g for g in board if g is not m0]
@@ -330,105 +322,11 @@ def fam_pick(ctx, board, mine):
         avail = [g for g in board if g is not m0 and g is not m1]
     else:
         avail = [g for g in board if not any(g is m for m in mine)]
-    if not avail: return []
-
-    am_chance = ALGO['AmarettoPickChance']
-    out = None
-    left = 1.0
-    for g in avail:   # her favourite drink: taken on sight
-        if g.get('drink_id') == AMARETTO_ID:
-            if out is None: out = []
-            out.append((left * am_chance, g)); left *= 1 - am_chance
-    if left <= 0: return out
-
-    n_avail = len(avail)
-    if not ctx.opened:   # nobody revealed a glass: pure coin flip between what's left
-        p = left * (1 / n_avail)
-        if out is None:
-            if n_avail == 2: return [(p, avail[0]), (p, avail[1])]
-            if n_avail == 1: return [(p, avail[0])]
-            return [(p, g) for g in avail]
-        for g in avail:
-            out.append((p, g))
-        return out
-
-    centre = None
-    placed = -1
-    for g in board:
-        if centre is None and g['pos'] == 1: centre = g
-        if placed < 0 and g.get('placed_by') == 'fam': placed = g['alc']
-    c_alc = centre['alc'] if centre else 0
-    if centre is None:
-        c_ok = False
-    elif n_mine == 0:
-        c_ok = True
-    elif n_mine == 1:
-        c_ok = centre is not mine[0]
-    elif n_mine == 2:
-        c_ok = centre is not mine[0] and centre is not mine[1]
-    else:
-        c_ok = not any(centre is m for m in mine)
-    fcur, fmax, pcur = ctx.F['cur'], ctx.F['max'], ctx.P['cur']
-    T = ALGO['CenterGlassDegreeThreshold']
-    inv = 1 / n_avail
-
-    use_tail = False
-    if c_alc <= T:
-        q = ALGO['CenterGlassLowDegreePickChance'] if c_ok else 0.0
-        res = [(q, centre)]
-        near = fmax - fcur < ALGO['FamLimitMargin'] or (fmax > 0 and fcur / fmax > 1 - ALGO['FamLimitPercentThreshold'])
-        if c_ok and (pcur <= ALGO['PlayerIntoxicationThreshold'] or near):
-            res.append(((1 - q) * 1.0, centre))
-        else:
-            use_tail = True
-    else:
-        use_tail = True
-
-    if use_tail:
-        if placed >= 0 and c_alc < placed and fcur + c_alc <= fmax:
-            t_res = [(1.0, centre)] if c_ok else [(inv, g) for g in avail]
-        elif fcur + c_alc <= fmax:
-            t_res = [(inv, g) for g in avail]
-        else:
-            if len(board) == 3:
-                if n_mine == 1:
-                    m0 = mine[0]
-                    side = [g for g in board[1:3] if g is not m0]
-                elif n_mine == 2:
-                    m0, m1 = mine
-                    side = [g for g in board[1:3] if g is not m0 and g is not m1]
-                elif n_mine == 0:
-                    side = list(board[1:3])
-                else:
-                    side = [g for g in board[1:3] if not any(g is m for m in mine)]
-            else:
-                side = []
-            picks = side or avail
-            invs = 1 / len(picks)
-            t_res = [(invs, g) for g in picks]
-        if c_alc <= T:
-            omq = 1 - q
-            for p, g in t_res:
-                res.append((omq * p, g))
-        else:
-            res = t_res
-    # her 'certain' centre/near-limit picks came true 11 of 15 times in the logs: keep 20% of a random pick
-    p2 = 0.2 * inv
-    if out is None:
-        final = [(0.8 * p, g) for p, g in res if g is not None and p > 0]
-        for g in avail:
-            final.append((p2, g))
-    else:
-        final = [(p, g) for p, g in out if g is not None and p > 0]
-        for p, g in res:
-            if g is not None:
-                lp = left * (0.8 * p)
-                if lp > 0: final.append((lp, g))
-        lp2 = left * p2
-        if lp2 > 0:
-            for g in avail:
-                final.append((lp2, g))
-    return final or [(inv, g) for g in avail]
+    n = len(avail)
+    if n == 2: return [(0.5, avail[0]), (0.5, avail[1])]
+    if n == 1: return [(1.0, avail[0])]
+    p = 1 / n if n else 0
+    return [(p, g) for g in avail]
 
 
 # ---------- outcomes ----------
@@ -568,7 +466,7 @@ def value(ctx, outs, cards=(), gain=()):
             # busting 10+ past your max can end the run on the way out (TripDeath: 50%, 5% once seen; game data)
             if pc - pm >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
             if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
-        elif cont: v = cont(pc, pm, fc, cards, gain, ctx.livers)
+        elif cont: v = cont(pc, pm, fc, cards, gain, ctx.livers if not has9 else ())   # a Kiss drops queued Livers
         else:
             lk = (pc, pm, fc, has9, has7)
             v = leaf_cache.get(lk)
@@ -694,83 +592,77 @@ def plain_board_score(ctx, glasses):
     if n == 3 and glasses[0].get('loc') and glasses[1].get('loc') and glasses[2].get('loc') \
             and not glasses[0].get('selected_by') and not glasses[1].get('selected_by') and not glasses[2].get('selected_by') \
             and glasses[0]['loc'][0] <= glasses[1]['loc'][0] <= glasses[2]['loc'][0]:
-        gl = glasses
-        opened = bool(gl[0].get('opened') or gl[1].get('opened') or gl[2].get('opened'))
-        if not opened and gl[0].get('drink_id') != AMARETTO_ID and gl[1].get('drink_id') != AMARETTO_ID and gl[2].get('drink_id') != AMARETTO_ID:
-            g0, g1, g2 = gl
-            a0 = g0['alc'] * (g0['mult'] or 1)
-            a1 = g1['alc'] * (g1['mult'] or 1)
-            a2 = g2['alc'] * (g2['mult'] or 1)
-            if not ctx.p_off and not ctx.f_off:
-                if a0 <= a1:
-                    if a1 <= a2: bk = (a0, a1, a2)
-                    elif a0 <= a2: bk = (a0, a2, a1)
-                    else: bk = (a2, a0, a1)
-                else:
-                    if a0 <= a2: bk = (a1, a0, a2)
-                    elif a1 <= a2: bk = (a1, a2, a0)
-                    else: bk = (a2, a1, a0)
+        g0, g1, g2 = glasses
+        a0 = g0['alc'] * (g0['mult'] or 1)
+        a1 = g1['alc'] * (g1['mult'] or 1)
+        a2 = g2['alc'] * (g2['mult'] or 1)
+        if not ctx.p_off and not ctx.f_off:
+            if a0 <= a1:
+                if a1 <= a2: bk = (a0, a1, a2)
+                elif a0 <= a2: bk = (a0, a2, a1)
+                else: bk = (a2, a0, a1)
             else:
-                bk = tuple(sorted(((a0, bool(g0.get('ignore_glass_effects'))),
-                                   (a1, bool(g1.get('ignore_glass_effects'))),
-                                   (a2, bool(g2.get('ignore_glass_effects'))))))
-            bc = ctx._board_cache
-            cached = bc.get(bk)
-            if cached is not None:
-                return cached
-            if not ctx.decree and not ctx.last_call and not ctx.f_off and not ctx.p_off and not ctx.blessing:
-                P, F = ctx.P, ctx.F
-                p_cur, p_max, f_cur, f_max = P['cur'], P['max'], F['cur'], F['max']
-                f_needed = ctx._f_needed
-                goal = ctx.goal
-                leaf_cache = ctx._leaf_cache
-                best = -1e300
-                for my, fa, fb in ((a0, a1, a2), (a1, a0, a2), (a2, a0, a1)):
-                    pc = p_cur + my
-                    if pc <= 0: pc = 0
-                    lost = pc >= p_max
-                    ev = 0.0
-                    for f_abv in (fa, fb):
-                        fc = f_cur + f_abv
-                        if fc <= 0: fc = 0
-                        if not lost and fc >= f_max:
-                            v = 200 + (fc - f_needed)
-                            if goal == 'overkill' and fc - f_max < OVERKILL_MARGIN: v = 90
-                            if goal == 'kiss' and not ctx.kiss_used: v = 80
-                            if goal in ('lose', 'lose_overkill'): v = -100
-                        elif lost and fc >= f_max:
-                            v = -60
-                        elif lost:
-                            v = -400
-                            if pc - p_max >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
-                            if goal == 'lose' or (goal == 'lose_overkill' and pc - p_max >= OVERKILL_MARGIN): v = 300
-                        else:
-                            lk = (pc, p_max, fc, False, False)
-                            v = leaf_cache.get(lk)
-                            if v is None:
-                                v = leaf_cache[lk] = leaf(ctx, pc, p_max, fc, ())
-                        ev += 0.5 * v
-                    if ev > best: best = ev
-                res = best - PERM_MAX_COST * ctx.perm_lost
-                bc[bk] = res
-                return res
-            G = (dict(g0, pos=0, abv=a0), dict(g1, pos=1, abv=a1), dict(g2, pos=2, abv=a2))
+                if a0 <= a2: bk = (a1, a0, a2)
+                elif a1 <= a2: bk = (a1, a2, a0)
+                else: bk = (a2, a1, a0)
+        else:
+            bk = tuple(sorted(((a0, bool(g0.get('ignore_glass_effects'))),
+                               (a1, bool(g1.get('ignore_glass_effects'))),
+                               (a2, bool(g2.get('ignore_glass_effects'))))))
+        bc = ctx._board_cache
+        cached = bc.get(bk)
+        if cached is not None:
+            return cached
+        if not ctx.decree and not ctx.last_call and not ctx.f_off and not ctx.p_off and not ctx.blessing:
+            P, F = ctx.P, ctx.F
+            p_cur, p_max, f_cur, f_max = P['cur'], P['max'], F['cur'], F['max']
+            f_needed = ctx._f_needed
+            goal = ctx.goal
+            leaf_cache = ctx._leaf_cache
             best = -1e300
-            for g, fm in ((G[0], ((0.5, (G[1],)), (0.5, (G[2],)))),
-                          (G[1], ((0.5, (G[0],)), (0.5, (G[2],)))),
-                          (G[2], ((0.5, (G[0],)), (0.5, (G[1],))))):
-                sc = _resolve_ev(ctx, (g,), fm, False, 1.0, False, False, ())
-                if sc > best: best = sc
+            for my, fa, fb in ((a0, a1, a2), (a1, a0, a2), (a2, a0, a1)):
+                pc = p_cur + my
+                if pc <= 0: pc = 0
+                lost = pc >= p_max
+                ev = 0.0
+                for f_abv in (fa, fb):
+                    fc = f_cur + f_abv
+                    if fc <= 0: fc = 0
+                    if not lost and fc >= f_max:
+                        v = 200 + (fc - f_needed)
+                        if goal == 'overkill' and fc - f_max < OVERKILL_MARGIN: v = 90
+                        if goal == 'kiss' and not ctx.kiss_used: v = 80
+                        if goal in ('lose', 'lose_overkill'): v = -100
+                    elif lost and fc >= f_max:
+                        v = -60
+                    elif lost:
+                        v = -400
+                        if pc - p_max >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
+                        if goal == 'lose' or (goal == 'lose_overkill' and pc - p_max >= OVERKILL_MARGIN): v = 300
+                    else:
+                        lk = (pc, p_max, fc, False, False)
+                        v = leaf_cache.get(lk)
+                        if v is None:
+                            v = leaf_cache[lk] = leaf(ctx, pc, p_max, fc, ())
+                    ev += 0.5 * v
+                if ev > best: best = ev
             res = best - PERM_MAX_COST * ctx.perm_lost
             bc[bk] = res
             return res
+        G = (dict(g0, pos=0, abv=a0), dict(g1, pos=1, abv=a1), dict(g2, pos=2, abv=a2))
+        best = -1e300
+        for g, fm in ((G[0], ((0.5, (G[1],)), (0.5, (G[2],)))),
+                      (G[1], ((0.5, (G[0],)), (0.5, (G[2],)))),
+                      (G[2], ((0.5, (G[0],)), (0.5, (G[1],))))):
+            sc = _resolve_ev(ctx, (g,), fm, False, 1.0, False, False, ())
+            if sc > best: best = sc
+        res = best - PERM_MAX_COST * ctx.perm_lost
+        bc[bk] = res
+        return res
     else:
         gl = [g for g in glasses if g.get('loc') and not g.get('selected_by')]
         if len(gl) < 2: return -1e18
         gl.sort(key=lambda g: g['loc'][0])
-        opened = any(g.get('opened') for g in gl)
-    if opened != ctx.opened:
-        c2 = Ctx.__new__(Ctx); c2.__dict__.update(ctx.__dict__); c2.opened = opened; ctx = c2
     G = [dict(g, pos=(0 if g['loc'][0] < -5 else 2 if g['loc'][0] > 5 else 1),
               abv=g['alc'] * (g['mult'] or 1)) for g in gl]
     best = -1e300
@@ -898,10 +790,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
     if has5:
         fail5 = {1: .5, 2: .3, 3: .1}.get(max(have[5]), 0.0)
         omf5 = 1 - fail5
-    simple = (not ctx.opened and nG == 3
-              and G[0].get('drink_id') != AMARETTO_ID
-              and G[1].get('drink_id') != AMARETTO_ID
-              and G[2].get('drink_id') != AMARETTO_ID)
+    simple = nG == 3   # Femme's pick is uniform: a coin flip between the two glasses left
 
     if best_box is not None:
         tk = TUNE['keep']
@@ -1170,31 +1059,29 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
                 gi = G[i]
                 G2[i] = dict(gi, abv=gi['abv'] * k)
                 txt = '' if fast1 else f"Demon's Blessing on {POS[gi['pos']]} (x{k} -> {fmt(G2[i]['abv'])})"
-                yield txt, G2, 4, False, 0, i
+                yield txt, G2, 4
         if 8 in hv:
             am = ctx.abv_mult
             w_val = -3 * am
             h_val = 9 * am
+            # the face is yours to choose: it is the one showing when you press (state.coin_face)
             for i in range(nG):
                 gi = G[i]
-                pos_i = gi['pos']
-                pos_name = None if fast1 else POS[pos_i]
+                pos_name = None if fast1 else POS[gi['pos']]
                 G2w = list(G)
                 G2w[i] = dict(gi, abv=w_val, alc=w_val, drink_id=30, ignore_glass_effects=True)
-                yield ('' if fast1 else f"Heaven or Hell on {pos_name} -> Water (coin flip)"), G2w, 8, True, 0, pos_i
+                yield ('' if fast1 else f"Heaven or Hell on {pos_name} -> Water (press on Water)"), G2w, 8
                 G2h = list(G)
                 G2h[i] = dict(gi, abv=h_val, alc=h_val, drink_id=40, ignore_glass_effects=False)
-                yield ('' if fast1 else f"Heaven or Hell on {pos_name} -> Hellspirytus (coin flip)"), G2h, 8, True, 1, pos_i
+                yield ('' if fast1 else f"Heaven or Hell on {pos_name} -> Hellspirytus (press on Hellspirytus)"), G2h, 8
         if 3 in hv:
-            yield ('' if fast1 else 'Cool Off'), G, 3, False, 0, 0
+            yield ('' if fast1 else 'Cool Off'), G, 3
         if 7 in hv:
             n = (ctx.P.get('glasses_drunk') or 0)
             if n:
                 txt = '' if fast1 else f"Doping (Demon's Liver next turn: -{max(hv[7])} per glass for 2 turns)"
-                yield txt, G, 7, False, 0, 0
-        if 1 in hv and not ctx.opened:
-            txt = '' if fast1 else 'Check any glass (makes Femme use her centre-glass rules)'
-            yield txt, G, 1, False, 0, 0
+                yield txt, G, 7
+        # Check is no setup: it only reveals a glass (the overlay shows every value) and Femme's pick ignores it
 
     after_cache = {}
 
@@ -1205,13 +1092,6 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
             res = after_cache.get(ck)
             if res is None:
                 res = after_cache[ck] = _cooled(c, (lvl,))
-            return res
-        if cid == 1:
-            ck = (id(c), 1, 0)
-            res = after_cache.get(ck)
-            if res is None:
-                res = Ctx.__new__(Ctx); res.__dict__.update(c.__dict__); res.opened = True
-                after_cache[ck] = res
             return res
         if cid == 7:
             lvl = max(hv[7])
@@ -1262,24 +1142,12 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
     if fast1:
         best_box = [None]
         finishers(ctx, G, have, (), [], best_box=best_box)
-        flip_groups = {}
-        fin_cache = {}
         seen2 = set()
-        s1_idx = 0
-        for _, G2, cid, flip, side, pos_i in setups(G, have):
-            s1_idx += 1
+        for _, G2, cid in setups(G, have):
             c1 = after(ctx, cid, have)
             hv1 = now_playable(c1, (cid,))
-            if flip:
-                fk1 = (-1, pos_i)
-                grp = flip_groups.get(fk1)
-                if grp is None: grp = flip_groups[fk1] = ([None], [None])
-                finishers(c1, G2, hv1, (), [cid], est=True, best_box=grp[side])
-            else:
-                finishers(c1, G2, hv1, (), [cid], best_box=best_box)
-            for _, G3, cid2, flip2, side2, pos_i2 in setups(G2, hv1):
-                if cid2 == cid == 1: continue
-                if flip and flip2: continue   # two flips in one turn are always skipped by _merge_coin_flips
+            finishers(c1, G2, hv1, (), [cid], best_box=best_box)
+            for _, G3, cid2 in setups(G2, hv1):
                 c2 = after(c1, cid2, hv1)
                 hv2 = now_playable(c2, (cid, cid2))
                 c_pair = (cid, cid2) if (not lock_first and cid <= cid2) else (cid2, cid) if not lock_first else (cid, cid2)
@@ -1292,74 +1160,21 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
                     g3_sig = tuple((g['abv'], g['alc'], g.get('drink_id'), g.get('ignore_glass_effects', False)) for g in G3)
                 hv_sig = (max(hv2[9]) if 9 in hv2 else 0, max(hv2[5]) if 5 in hv2 else 0,
                           max(hv2[2]) if 2 in hv2 else 0, max(hv2[6]) if 6 in hv2 else 0)
-                if flip or flip2:
-                    if flip:
-                        target_box = grp[side]
-                    else:
-                        fk2 = (s1_idx, pos_i2)
-                        grp2 = flip_groups.get(fk2)
-                        if grp2 is None: grp2 = flip_groups[fk2] = ([None], [None])
-                        target_box = grp2[side2]
-                    fk = (c2.P['cur'], c2.P['max'], c2.opened, c2.perm_lost, c2.livers, g3_sig, hv_sig, c_pair)
-                    cached = fin_cache.get(fk)
-                    if cached is None:
-                        tmp = [None]
-                        finishers(c2, G3, hv2, (), [cid, cid2], est=True, best_box=tmp)
-                        cached = fin_cache[fk] = tmp[0]
-                    if cached is not None:
-                        cur_t = target_box[0]
-                        if cur_t is None or cached[0] > cur_t[0]:
-                            target_box[0] = cached
-                else:
-                    k2 = (c2.P['cur'], c2.P['max'], c2.opened, c2.perm_lost, c2.livers, g3_sig, hv_sig, c_pair)
-                    if k2 in seen2: continue
-                    seen2.add(k2)
-                    finishers(c2, G3, hv2, (), [cid, cid2], best_box=best_box)
-        best = best_box[0]
-        best_sc = best[0]
-        best_flip = None
-        for bw_box, bh_box in flip_groups.values():
-            bw, bh = bw_box[0], bh_box[0]
-            if bw is None or bh is None: continue
-            want = 'Water' if bw[0] >= bh[0] else 'Hellspirytus'
-            pw = COIN_HIT if want == 'Water' else 1 - COIN_HIT
-            msc = pw * bw[0] + (1 - pw) * bh[0]
-            if msc > best_sc:
-                best_sc = msc
-                best_flip = (msc, bw, bh, want, pw)
-        if best_flip is not None:
-            msc, bw, bh, want, pw = best_flip
-            bw_line = _build_line(bw)
-            bh_line = _build_line(bh)
-            m = Line.__new__(Line)
-            m.steps, m.take, m.cards, m.est, m.score = (), None, bw_line.cards, True, msc
-            m.faces = (bw_line, bh_line)
-            m.fam_counts = bw_line.fam_counts + bh_line.fam_counts
-            m.want = want
-            m.outs = [(o[0] * pw,) + tuple(o[1:]) for o in bw_line.outs] + [(o[0] * (1 - pw),) + tuple(o[1:]) for o in bh_line.outs]
-            m.gain = bw_line.gain
-            m.perm_lost, m.livers, m.drank, m.bonus_chance = bw_line.perm_lost, bw_line.livers, bw_line.drank, bw_line.bonus_chance
-            m._f0, m._p0 = ctx.F['cur'], ctx.P['cur']
-            return dict(best=m)
-        return dict(best=_build_line(best))
+                k2 = (c2.P['cur'], c2.P['max'], c2.perm_lost, c2.livers, g3_sig, hv_sig, c_pair)
+                if k2 in seen2: continue
+                seen2.add(k2)
+                finishers(c2, G3, hv2, (), [cid, cid2], best_box=best_box)
+        return dict(best=_build_line(best_box[0]))
 
     lines = finishers(ctx, G, have, [], [])
-    has_flip = False
-    for txt, G2, cid, flip, _, _ in setups(G, have):
-        if flip: has_flip = True
+    for txt, G2, cid in setups(G, have):
         c1 = after(ctx, cid, have)
         hv1 = now_playable(c1, (cid,))
-        lines += finishers(c1, G2, hv1, [txt], [cid], est=flip)
-        for txt2, G3, cid2, flip2, _, _ in setups(G2, hv1):
-            if cid2 == cid == 1: continue
-            if flip and flip2: continue   # two flips in one turn are always skipped by _merge_coin_flips
-            if flip2: has_flip = True
+        lines += finishers(c1, G2, hv1, [txt], [cid])
+        for txt2, G3, cid2 in setups(G2, hv1):
             c2 = after(c1, cid2, hv1)
             hv2 = now_playable(c2, (cid, cid2))
-            lines += finishers(c2, G3, hv2, [txt, txt2], [cid, cid2], est=flip or flip2)
-    # Heaven or Hell at every rank is a coin flip: merge the Water/Hellspirytus lines into one 50/50 line
-    if has_flip:
-        lines = _merge_coin_flips(lines)
+            lines += finishers(c2, G3, hv2, [txt, txt2], [cid, cid2])
     lines.sort(key=lambda l: -l.score)
     best = lines[0]
     notes = []
@@ -1431,7 +1246,7 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
         c2 = Ctx.__new__(Ctx); c2.__dict__.update(fresh.__dict__)
         c2.P = dict(ctx0.P, cur=pc, max=pm); c2.F = dict(ctx0.F, cur=fc)
         c2.kiss_used = ctx0.kiss_used or 9 in used
-        c2.cont, c2.opened, c2.hand_ids = None, False, [h['id'] for h in left]
+        c2.cont, c2.hand_ids = None, [h['id'] for h in left]
         c2.p_off -= sum(livers)
         have = playable(c2, left, pc, pm, coins - ctx0.trick_cost * len(used))
         tot = 0.0
@@ -1453,7 +1268,11 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
 
 
 def draw_weights(hand):
-    # All drinks share the same AdditionalSkills table, independent of RandomDrawRate.
+    """Check / Double-Fist / Cool Off weights of one random draw (BCS_DrinkDataAsset::GetAdditionalSkillRandom 4dc3790,
+    weight 4dd0200): each entry of the drink's AdditionalSkills (every drink: 70/20/10; RandomDrawRate is unused) weighs
+    W, times clamp(HandCountDrawDecay, 0.01, 1) ** n when the decay is below 1, where n = copies of that card in the
+    hand as it was before this draw phase (the cards of a draw phase join the hand only after all its draws).
+    Decays: Check 1.0, Double-Fist 0.7, Cool Off 0.7. Pick: the first entry whose running total exceeds FRand x total."""
     _sync_cache()
     weights = []
     for cid, base, factor in _DRAW_WEIGHT_FACTORS:
@@ -1466,9 +1285,9 @@ def draw_weights(hand):
 
 
 def base_draws(hand, n):
-    """[(prob, [card entries])] for n random base draws. Weights are the drinks' AdditionalSkills (Check 70,
-    Double-Fist 20, Cool Off 10) times HandCountDrawDecay per copy already held (est. how decay applies).
-    A Check is worth nothing with the overlay, so only Double-Fist / Cool Off draws are branched."""
+    """[(prob, [card entries])] for n random base draws (one per glass you drank), all with the same weights
+    (draw_weights of the hand before the draw phase). A Check is worth nothing with the overlay, so only Double-Fist /
+    Cool Off draws are branched."""
     if n <= 0: return [(1.0, [])]
     ws = dict(zip((1, 2, 3), draw_weights(hand)))
     tw = sum(ws.values()) or 1
@@ -1513,51 +1332,8 @@ def _cooled(ctx, levels):
     return c
 
 
-# est.: how often you get the Heaven or Hell face you want by timing the coin (the overlay shows PRESS NOW).
-# In the 24 logged Heaven or Hell turns the face that landed was never the wrong one for the player
-# (15 clearly the wanted one, 9 either way), so the flip is far from a fair coin for a player who times it
-COIN_HIT = 0.9
-
-
-def _merge_coin_flips(lines):
-    """Heaven or Hell at every rank is a coin flip: a line that assumes one outcome is merged with its best
-    counterpart for the other outcome into one line, weighted COIN_HIT towards the better face (never shown
-    as if you chose the result)"""
-    out, groups = [], {}
-    for l in lines:
-        idx = [i for i, st in enumerate(l.steps) if 'coin flip' in st]
-        if not idx:
-            out.append(l); continue
-        if len(idx) > 1: continue   # two flips in one turn: skip, too speculative
-        i = idx[0]
-        key = (tuple(l.steps[:i]), l.steps[i].split(' -> ')[0])
-        side = 'Water' if '-> Water' in l.steps[i] else 'Hell'
-        groups.setdefault(key, {}).setdefault(side, []).append(l)
-    for (pre, flip), d in groups.items():
-        w, h = d.get('Water', []), d.get('Hell', [])
-        if not w or not h: continue
-        bw, bh = max(w, key=lambda l: l.score), max(h, key=lambda l: l.score)
-        n = len(pre) + 1
-        m = Line.__new__(Line)
-        m.steps = list(pre) + [flip + ' (coin flip)', 'if Water: ' + ' / '.join(bw.steps[n:]),
-                               'if Hellspirytus: ' + ' / '.join(bh.steps[n:])]
-        m.take, m.cards, m.est = None, bw.cards, True
-        m.faces = (bw, bh)
-        m.fam_counts = bw.fam_counts + bh.fam_counts
-        m.want = 'Water' if bw.score >= bh.score else 'Hellspirytus'   # the face to aim for if you can time the coin
-        pw = COIN_HIT if m.want == 'Water' else 1 - COIN_HIT
-        m.outs = [(o[0] * pw,) + tuple(o[1:]) for o in bw.outs] + [(o[0] * (1 - pw),) + tuple(o[1:]) for o in bh.outs]
-        m.gain = bw.gain
-        for a in ('ev', 'p_win', 'p_bust', 'score', 'f_gain', 'p_gain'):
-            setattr(m, a, pw * getattr(bw, a) + (1 - pw) * getattr(bh, a))
-        out.append(m)
-    return out
-
-
 def outcome_line(line, index):
-    if hasattr(line, 'faces'):
-        water, hell = line.faces
-        return water if index < len(water.outs) else hell
+    """the line that outcome index of line plays out (every line is one line now: Heaven or Hell is a choice)"""
     return line
 
 
