@@ -286,14 +286,22 @@ def shelf_advice(snap, prog):
 
 
 def discard_advice(snap, prog):
-    """Over the hand limit the game makes you discard (20 coins each). Keep the cards worth most to you:
-    with the overlay a Check is nearly worthless, Pukey Kiss / Bell / Blessing are worth the most."""
-    limit = (prog.get('BaseHandLimit') or snap.get('hand_limit') or 0) +         ((prog.get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0)
+    """Over the hand limit the game makes you discard (20 coins each). Keep the cards worth most to you, in the
+    order the simulated player discards (advisor.keep_value): first cards whose lowest requirement you can't reach
+    without busting, then by CARD_KEEP (with the overlay a Check is nearly worthless)."""
+    limit = (prog.get('BaseHandLimit') or snap.get('hand_limit') or 0) + sum(
+        (prog.get(k) or {}).get('HandLimitBonus') or 0 for k in ('CachedPassiveTotals', 'ActiveRoundTotals'))
     hand = snap.get('hand') or []
     extra = len(hand) - limit
     if not limit or extra <= 0: return None
-    keep = dict(advisor.CARD_KEEP)
-    if advisor.default_goal(snap) == 'kiss': keep[9] = 99   # a Pukey Kiss win is needed
-    order = sorted(hand, key=lambda h: keep.get(advisor.card_id(h), 0.5))
+    kiss = advisor.default_goal(snap) == 'kiss'
+    ctx = advisor.Ctx(snap) if snap.get('player') and snap.get('fam') else None
+
+    def keep(h):
+        h = dict(h, id=advisor.card_id(h))
+        if kiss and h['id'] == 9: return 99   # a Pukey Kiss win is needed
+        if ctx and 'rank_req' in h and 'req_relative' in h: return advisor.keep_value(ctx, h)
+        return advisor.CARD_KEEP.get(h['id'], 0.5)
+    order = sorted(hand, key=keep)
     names = [advisor.card_name(advisor.card_id(h)) for h in order[:extra]]
     return f"> Discard {', '.join(names)} (hand {len(hand)}/{limit})"

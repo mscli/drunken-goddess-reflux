@@ -89,6 +89,18 @@ class Doping(unittest.TestCase):
         self.assertEqual(seen, [(1, 1)])
 
 
+class Discard(unittest.TestCase):
+    def test_dead_cards_go_first_like_the_simulated_player(self):
+        # at a max of 10, Bell of Confusion (needs 10) can never be played without busting: it goes before a Check
+        import planner
+        s = board(5, 1, 3, cur=2, mx=10)
+        s['hand'][0].update(req=10, rank_req=[10, 22, 34, 46])
+        prog = {'BaseHandLimit': 2}
+        self.assertEqual(planner.discard_advice(s, prog), "> Discard Bell of Confusion (hand 3/2)")
+        prog['ActiveRoundTotals'] = {'HandLimitBonus': 1}
+        self.assertIsNone(planner.discard_advice(s, prog))
+
+
 class DrawRestart(unittest.TestCase):
     def both_bust(self, *ids):
         s = board(*ids, cur=29)
