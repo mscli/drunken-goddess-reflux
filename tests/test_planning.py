@@ -93,9 +93,9 @@ class Routes(unittest.TestCase):
         names = dict(routes.picker({'AchievedEndingIDs': [3]}))
         self.assertIn('RIVEDER', names[3]); self.assertEqual(names[9], 'Ending 9 (true end)')
 
-    def test_third_cool_off_warning(self):
-        self.assertTrue(routes.warnings({}, None, cool_off_used=2))
-        self.assertFalse(routes.warnings({}, 6, cool_off_used=2))
+    def test_cool_off_steps_ignore_count(self):
+        self.assertEqual(routes.steps(6, {}, 0), routes.steps(6, {}, 3))
+        self.assertFalse(any(done for done, text in routes.steps(6, {}, 3)))
 
 
 

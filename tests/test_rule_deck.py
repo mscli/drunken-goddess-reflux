@@ -103,6 +103,14 @@ class Offers(unittest.TestCase):
 
 
 class Deck(unittest.TestCase):
+    def test_following_drink_clamped_after_glass_multiplier(self):
+        s = snap((1, 150), (72, 200), [72, 72, 72])
+        for g in s['glasses']: g.update(drink_id=120, mult=2)
+        for fast in (True, False):
+            line = advisor._advise(s, depth=1, fast=fast)['best']
+            self.assertEqual(line.outs[0][1:4], (100, 150, 171))
+            self.assertEqual(line.score, advisor.plain_board_score(advisor.Ctx(s), s['glasses']))
+
     def odds(self, ability, strong):
         mod = sim.drink_modifier(apply(position(), ability))
         return planner.slot_odds(dict(drinks=DRINKS), [10, 20, 50, 90], strong, modifier=mod)

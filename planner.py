@@ -311,7 +311,7 @@ def shelf_advice(snap, prog):
             plan = plan.rsplit('take', 1)[0] + f"take the {advisor.fmt(next(g['abv'] for g in adv['glasses'] if g['pos'] == b.take))}"
         if b.p_win >= 0.999: plan += ' -> wins'
     cost = 'free' if not ch or not ch['cost'] else f"{ch['cost']} coins"
-    if adv and adv['best'].p_bust > 0.5:
+    if adv and adv['best'].p_bust > 0.5 and snap.get('goal') not in ('lose', 'lose_overkill'):
         return [f'! every option with {vals} busts you', f'> Change ({cost})' if ch and ch['worth'] else '  no affordable Change']
     if ch and ch['worth']:
         return [f'> Change ({cost})', f"  a new set wins {ch['w_new']:.0%} of simulated showdowns, this one {ch['w_lock']:.0%}"]
@@ -341,6 +341,7 @@ def discard_advice(snap, prog, use_search=True, budget=1.5):
         order = sorted(hand, key=keep_key)
     else:
         keep = dict(advisor.CARD_KEEP)
+        if goal == 'cool_off': keep[3] = 99
         if goal == 'kiss': keep[9] = 99   # a Pukey Kiss win is needed
         order = sorted(hand, key=lambda h: keep.get(advisor.card_id(h), 0.5))
     drop_ids = [advisor.card_id(h) for h in order[:extra]]

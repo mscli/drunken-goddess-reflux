@@ -12,17 +12,52 @@ def boards_for(s, prog):
     return [(p, [dict(g) for g in b]) for p, b in planner.board_odds(s, prog or {}, knowledge.load(), 1)]
 
 
+def goal_hit(g, res):
+    """Success of this showdown's objective, before any follow-up script or random roll."""
+    goal = g.s.get('goal')
+    if goal == 'cool_off': return res == 'self_destruct'
+    if goal == 'lose': return res == 'loss'
+    if goal == 'lose_overkill':
+        p = g.s['player']
+        return res == 'loss' and g.s.get('lives') != 0 and p['cur'] - p['max'] >= advisor.OVERKILL_MARGIN
+    if goal == 'overkill':
+        f = g.s['fam']
+        return res == 'win' and f['cur'] - f['max'] >= advisor.OVERKILL_MARGIN
+    if goal == 'kiss': return res == 'win' and g.kiss_win
+    return res == 'win'
+
+
+def rate_note(s, rate):
+    label = {'cool_off': 'reaches max 0 before drinking in', 'lose': 'loses',
+             'lose_overkill': 'reaches the overkill loss in', 'overkill': 'wins by overkill in',
+             'kiss': 'wins with Kiss in'}.get(s.get('goal'), 'wins')
+    return f"{label} {rate:.0%} of simulated showdowns"
+
+
 def playout_value(g, res):
     """what a finished simulated showdown is worth for the picked ending route (routes.py goal): 'kiss' a win with
     a Pukey Kiss, 'overkill' a win 10+ past her max, 'lose' any loss, 'lose_overkill' a loss 10+ past your max"""
-    v = {'win': WIN, 'draw': DRAW, 'loss': LOSS}[res]
-    goal, P, F = g.s.get('goal'), g.s['player'], g.s['fam']
+    goal, F = g.s.get('goal'), g.s['fam']
+    if res == 'self_destruct': return 1.0 if goal == 'cool_off' else -1.0
+    # A retry has zero baseline utility. A run-ending loss costs one win.
+    if res == 'loss' and g.s.get('lives') == 0:
+        return 1.0 if goal == 'lose' else -1.0
+    if goal == 'cool_off':
+        # A lower permanent limit carries into retries. Give partial credit for progress.
+        v = min(0.7, g.perm_lost * 0.05) + (0.1 if res == 'win' else 0)
+    else:
+        v = {'win': WIN, 'draw': DRAW, 'loss': LOSS}[res]
     if res == 'win' and goal == 'kiss' and not g.kiss_win: v = 0.4   # won, but no Goddess Fragment
     if res == 'win' and goal == 'overkill' and F['cur'] - F['max'] < advisor.OVERKILL_MARGIN: v = 0.4   # a plain win
-    if goal == 'lose': v = {'win': 0.0, 'draw': 0.3, 'loss': 1.0}[res]
+    if goal == 'lose':
+        v = {'win': 0.0, 'draw': 0.3, 'loss': 1.0}[res]
     if goal == 'lose_overkill':   # a plain loss costs a life and the route needs one left; a win just goes on
-        v = 1.0 if res == 'loss' and P['cur'] - P['max'] >= advisor.OVERKILL_MARGIN else {'win': 0.1, 'draw': 0.15, 'loss': 0.2}[res]
-    return v - MAX_POINT * g.perm_lost
+        v = 1.0 if goal_hit(g, res) else {'win': 0.3, 'draw': 0.25, 'loss': 0.2}[res]
+    if goal != 'cool_off': v = max(-1.0, v - MAX_POINT * g.perm_lost)
+    if res == 'loss' and goal != 'lose_overkill':
+        trip = g.s.get('trip_death_chance', 0)
+        return (1 - trip) * v - trip
+    return v
 
 
 SEARCH = 'mcts'   # 'mcts': mcts.best_move (playouts spread over every line by need); compare: tools/eval_search.py
@@ -79,7 +114,7 @@ def flat_move(s, prog, cool_off_used=0, n=40, k=6, budget=2.5, seed=7):
             g.cool_off_used = cool_off_used
             r = g.apply(l) or g.play()
             st = stats[id(l)]
-            st[0] += playout_value(g, r); st[1] += r == 'win'; st[2] += 1
+            st[0] += playout_value(g, r); st[1] += goal_hit(g, r); st[2] += 1
         if time.time() - t0 > budget and i >= 3: break   # big hands make playouts slow: the time limit wins
     res = sorted(((l, stats[id(l)][1] / stats[id(l)][2], stats[id(l)][0] / stats[id(l)][2]) for l in pool), key=lambda x: -x[2])
     # playouts only overrule the solver's own ranking when the gap is bigger than their noise
@@ -88,8 +123,8 @@ def flat_move(s, prog, cool_off_used=0, n=40, k=6, budget=2.5, seed=7):
     noise = 1.5 * (max(res[0][1] * (1 - res[0][1]), 0.02) / max(k_played, 1)) ** 0.5
     close = [x for x in res if x[2] >= res[0][2] - noise]
     best, w, v = max(close, key=lambda x: x[0].score)
-    notes = [n for n in a['notes'] if 'chance this finishes' not in n]
-    notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (' (counting only Kiss wins)' if s.get('goal') == 'kiss' else ''))
+    notes = [n for n in advisor.move_notes(a['ctx'], best) if 'chance this finishes' not in n]
+    notes.insert(0, rate_note(s, w))
     a = dict(a, best=best, playouts=res, notes=notes)
     return a, res
 

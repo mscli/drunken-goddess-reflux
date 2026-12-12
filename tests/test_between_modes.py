@@ -272,9 +272,8 @@ class CardRanksAndRoutes(unittest.TestCase):
         self.assertIn('Silver Soul', '\n'.join(routes.next_steps({'CurrentGameLevel': 1, 'CurrentLevelWinCount': 3})))
         self.assertIn('Golden Soul', '\n'.join(routes.next_steps({'CurrentGameLevel': 2, 'CurrentLevelWinCount': 3})))
         self.assertIn('Challenge 99', '\n'.join(routes.next_steps({'CurrentGameLevel': 5, 'CurrentLevelWinCount': 12})))
-        # Cool Off exact trigger: showdown max <= 3 warns, high max with 2 uses does not falsely warn
-        self.assertTrue(routes.warnings({}, None, cool_off_used=0, snap={'player': {'max': 3}}))
-        self.assertFalse(routes.warnings({}, None, cool_off_used=2, snap={'player': {'max': 20}}))
+        # A Cool Off warning needs a legal play, checked in test_endings.
+        self.assertFalse(routes.warnings({}, None))
         # Challenge 99 permadeath warning at 0 LP
         w5 = '\n'.join(routes.warnings({'CurrentGameLevel': 5, 'CurrentLP': 0}, None))
         self.assertIn('resets the entire 99-showdown run', w5)
