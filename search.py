@@ -28,11 +28,24 @@ def playout_value(g, res):
 SEARCH = 'mcts'   # 'mcts': mcts.best_move (playouts spread over every line by need); compare: tools/eval_search.py
 
 
+ENDGAME = True    # near the end of a showdown, solve the last turns exactly first (endgame.py)
+BUDGET = 2.5      # seconds for the whole decision
+
+
 def best_move(s, prog, cool_off_used=0, seed=7, **kw):
     """returns (advise() result with 'best' replaced by the playout winner, [(line, win%, value)])"""
+    t0 = time.time()
+    if ENDGAME:
+        import endgame
+        if endgame.applicable(s):
+            r = endgame.best_move(s, prog, cool_off_used=cool_off_used, seed=seed, budget=endgame.BUDGET)
+            if r: return r
     if SEARCH == 'mcts':
         import mcts
         options = {k: kw[k] for k in ('budget', 'max_budget', 'workers', 'stratify', 'n_max') if k in kw}
+        spent = time.time() - t0   # what the endgame solver used of the decision's time
+        options.setdefault('budget', max(0.5, BUDGET - spent))
+        options.setdefault('max_budget', max(0.5, mcts.BUDGET_MAX - spent))
         return mcts.best_move(s, prog, cool_off_used=cool_off_used, seed=seed, **options)
     return flat_move(s, prog, cool_off_used, seed=seed, **kw)
 

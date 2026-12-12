@@ -1079,7 +1079,7 @@ def advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
     if s.get('board_settled') is False: return None   # glasses still being shuffled: positions not final yet
     if depth >= 2 and PLAYOUTS and not extra_req:
         try:
-            _fresh(('game', 'search', 'sim', 'mcts'))
+            _fresh(('game', 'search', 'sim', 'mcts', 'endgame'))
             import search, state
             prog = getattr(state, 'LAST_PROGRESS', None) or {}
             a, res = search.best_move(s, prog, cool_off_used=cool_off_used)
