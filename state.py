@@ -272,6 +272,14 @@ class State:
         # whole deck (drink id, ABV) in order - logged to learn whether upcoming sets can be predicted
         s['deck_all'] = [(p.i32(d + O('BCS_DrinkDataAsset', 'DrinkID')), p.i32(d + O('BCS_DrinkDataAsset', 'Alcohol')))
                          for d in deck[:12]]
+        if len(deck) == 3:
+            # MakeDuplicatedDrinkDataAsset (4df2b9b) assigns a fresh integer ID
+            # per copy. RerollCount advances while the old shelf is still visible.
+            offset = O.cls('BCS_DrinkDataAsset')[1].get('ID')
+            if offset is not None:
+                ids = [p.i32(d + offset) for d in deck]
+                if len(set(ids)) == 3:
+                    s['deck_instance_ids'] = ids
         if s['placing'] and len(deck) == 3:
             # Keep Change and its draw inputs together. The slower progress read
             # can still describe the previous shelf, even for an identical roll.
