@@ -93,10 +93,15 @@ def severity(ability, mag, s):
     return 4
 
 
+def current_offer(s, prog):
+    """The snapshot updates on every swap. The progress poll can lag by a turn."""
+    return s.get('offer') or (prog.get('LastSuggestedFamRule'), prog.get('LastSuggestedFamRulePartner'))
+
+
 def rule_offer_advice(s, prog, k=None):
     """If Femme is offering a rule (LastSuggestedFamRule), say whether to pay to change it."""
     k = k or knowledge.load()
-    offer, partner = s.get('offer') or (prog.get('LastSuggestedFamRule'), prog.get('LastSuggestedFamRulePartner'))
+    offer, partner = current_offer(s, prog)
     if not offer: return None
     gl = modes.fam_rule_level_data(prog, k)
     if not gl: return None

@@ -10,8 +10,8 @@ from test_search import PROG, needs_data
 
 # Re-recorded after fast/full parity checks for Cool Off, LP and trip risk.
 # 550 seeded playouts and 118 solver checks across both depths.
-# Re-recorded for weighted rule pairs, hand effects, drink transforms and Double's gauge multiplier.
-BASELINE_PLAYOUTS_SHA256 = '2b6b264fe2aaba6edfd75f3df17d1a469b248ec29bc58c1a0eb019094eed2566'
+# Re-recorded for Limit before placement, draw order, retained hand order and discard reward timing.
+BASELINE_PLAYOUTS_SHA256 = '3dac51cec98aa4bf955bc6b309107bed4c7242555211b266869a7f0264ca4d10'
 BASELINE_ADVISE_SHA256 = '52027abd70bf5d792328a9a072f7cd351d6cb89a8808793c5a10d0be3ec34058'
 
 

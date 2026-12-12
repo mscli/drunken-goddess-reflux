@@ -16,16 +16,33 @@ class Verifier:
         gl = s.get('glasses') or []
         p = self.pending
         if p and (s['turn'] != p['turn'] or s['round'] != p['round']):
-            self._check(p, s)   # the turn counter moves only after both drinks have been applied
+            if s['round'] == p['round'] and s['turn'] == p['turn'] + 1 and s.get('lives') == p['lives']:
+                self._check(p, s)
+            elif p.get('result'):
+                # The next snapshot may be a restart or a different session.
+                self._check(p, p['result'])
             self.pending = p = None
+        if p:
+            start = p['before'][0].get('glasses_drunk')
+            count = s['player'].get('glasses_drunk')
+            drank = (count >= start + len(p['mine']) if start is not None and count is not None
+                     else s['player']['cur'] != p['before'][0]['cur'])
+            if drank:
+                if s['player'].get('busted') or s['fam'].get('busted'):
+                    self._check(p, s)
+                    self.pending = None
+                    return
+                if 'result' not in p:
+                    p['result'] = {k: s[k] for k in ('round', 'player', 'fam')}
         if any(g.get('selected_by') == 'player' for g in gl) and any(g.get('selected_by') == 'fam' for g in gl):
             ctx = advisor.Ctx(s)
-            G = [dict(g, abv=g['alc'] * (g['mult'] or 1)) for g in gl]
+            G = [dict(g, abv=advisor.glass_abv(g['alc'] * (g['mult'] or 1))) for g in gl]
             pm = [g for g in G if g['selected_by'] == 'player']
             fm = [g for g in G if g['selected_by'] == 'fam']
-            (_, pc, pmax, fc, won, lost), = advisor.resolve(ctx, pm, [(1.0, fm)])
+            kiss = any('GiveDeltaAlcohol' in b['effect'] for b in s['player'].get('buffs', []))
+            (_, pc, pmax, fc, won, lost), = advisor.resolve(ctx, pm, [(1.0, fm)], kiss=kiss)
             # keep the latest view: Bell and Double-Fist add the second pick a moment later
-            self.pending = dict(t=time.time(), turn=s['turn'], round=s['round'],
+            self.pending = dict(t=time.time(), turn=s['turn'], round=s['round'], lives=s.get('lives'),
                                 before=(p or {}).get('before') or (s['player'], s['fam']),
                                 mine=[(g['drink_id'], g['alc'], g['mult']) for g in pm],
                                 hers=[(g['drink_id'], g['alc'], g['mult']) for g in fm],
@@ -34,9 +51,9 @@ class Verifier:
 
     def _check(self, p, s):
         act = dict(p=s['player']['cur'], pmax=s['player']['max'], f=s['fam']['cur'],
-                   won=s['round'] != p['round'] or (s['fam']['cur'] == 0 and p['before'][1]['cur'] > 0), lost=bool(s['player'].get('busted')))
+                   won=bool(s['fam'].get('busted')), lost=bool(s['player'].get('busted')))
         pr = p['pred']
-        good = pr['won'] and act['won'] or (pr['p'] == act['p'] and pr['f'] == act['f'] and pr['pmax'] == act['pmax'])
+        good = pr['p'] == act['p'] and pr['f'] == act['f'] and pr['pmax'] == act['pmax']
         self.stats['ok' if good else 'bad'] += 1
         if not good:
             try:

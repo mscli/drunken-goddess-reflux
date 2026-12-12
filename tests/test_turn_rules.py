@@ -184,7 +184,8 @@ class TurnRules(unittest.TestCase):
         g = game.Game(s, dict(CachedPassiveTotals=dict(HandLimitBonus=1)))
         with patch.object(game, 'card', side_effect=lambda i: dict(id=i)):
             g.apply(move(s))
-        self.assertEqual((len(g.s['hand']), g.s['coins']), (2, 920))
+        # Triple has ended by DiscardCurrentSkillItems. Miser still doubles the 20 coins.
+        self.assertEqual((len(g.s['hand']), g.s['coins']), (2, 840))
 
     def test_reroll_override_and_accept_bonus(self):
         s = sim.with_rules(board(), [('MultiplyCostCoin', 3)])

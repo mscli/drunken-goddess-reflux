@@ -204,6 +204,11 @@ def rule_ok(asset, prog, s, _unl=None, _n_spec=None, k=None):
     return fm > 0 and fc * 100 >= pct * fm
 
 
+def discard_reward(s, count):
+    # The current rule has expired when the draw widget pays for discards.
+    return math.floor(main_rule('HandDiscardCoinPerCard', DISCARD_COINS) * count * (s.get('coin_gain_mult') or 1))
+
+
 def normalize(s):
     """fills hand entries from the game data where an old log lacks fields (rank_req, req_relative, ...)"""
     hand = [{**(card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in s['hand']]
@@ -435,10 +440,13 @@ class Game:
         before = list(hand)   # draw weights count the hand as it was before this draw phase
         # Pukey Kiss queues a replace-hand effect: ApplyReplaceHandOnDraw (4dab890) empties the hand and drops every
         # other queued draw effect (Doping's Demon's Liver, Breakthrough's bonus Check); its Checks come in line.gain
+        gain = line.gain
         if 9 not in line.cards:
-            hand.extend(card(100 + level) for level in line.livers)
+            if line.livers:
+                # The draw widget delivers queued Livers before the last base card.
+                gain = gain[:-1] + tuple(100 + lv for lv in line.livers) + gain[-1:]
             if line.bonus_chance and self.rng.random() < line.bonus_chance: hand.append(card(1))
-        for c in line.gain:
+        for c in gain:
             if c: hand.append(card(c))
             else:
                 b = self.draw_base(before)
@@ -449,10 +457,11 @@ class Game:
             def keep(h):
                 if h['id'] == 9 and s.get('goal') == 'kiss' and not self.kiss_used: return 99   # the fragment needs a Kiss
                 return advisor.keep_value(ctx, h, pm)
-            hand.sort(key=lambda h: -keep(h))
-            reward = math.floor(main_rule('HandDiscardCoinPerCard', DISCARD_COINS) * (len(hand) - limit) * planner.gain_multiplier(s))
+            reward = discard_reward(s, len(hand) - limit)
             s['coins'] = min(main_rule('MaxCoins', 999), s['coins'] + reward)
-            hand = hand[:limit]
+            # Removing cards leaves the others in their original hand order.
+            chosen = sorted(range(len(hand)), key=lambda i: -keep(hand[i]))[:limit]
+            hand = [hand[i] for i in sorted(chosen)]
         s['hand'] = hand
         s['player']['buffs'] = self.base_buffs + [
             dict(effect='OffsetAlcoholResult', value=advisor.PASSIVE_OFFSETS[h['id']])
