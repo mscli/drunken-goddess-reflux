@@ -135,8 +135,10 @@ def rule_value(s, prog, abilities, n=60, seed=13):
     """win units lost by playing the next turn with this rule instead of without it (rules last one turn)"""
     import sim
     base_v, base_w = _runs(dict(s, glasses=[]), prog, n, seed)
-    with_v, with_w = _runs(dict(sim.with_rules(dict(s, glasses=[]), abilities)), prog, n, seed,
-                           setup=lambda g, rng: setattr(g, 'rule_left', 1))
+    def apply_rule(g, rng):
+        g.s.update(sim.with_rules(g.s, abilities, rng, prog))
+        g.rule_left = 1
+    with_v, with_w = _runs(dict(s, glasses=[]), prog, n, seed, setup=apply_rule)
     return base_v - with_v, base_w, with_w
 
 
@@ -146,21 +148,26 @@ def rule_swap_gain(s, prog, offer_ab, others, n=400, seed=17, cost=0, budget=3.0
     one turn), then the rest of the showdown, in pairs with the same random numbers; the swap side has the price
     taken from its coins (coins buy Changes and Trick Tax cards later on)."""
     import sim
-    s0 = dict(s, glasses=[], rule_gauge=0, fam_effects=[])
-    keep = sim.with_rules(s0, offer_ab)
+    overflow = s.get('rule_overflow', 0)
+    s0 = dict(sim.expired(s), glasses=[], rule_gauge=min(overflow, game.GAUGE_MAX),
+              rule_overflow=max(0, overflow - game.GAUGE_MAX), fam_effects=[])
+    keep = sim.with_rules(s0, offer_ab, random.Random(seed), prog)
     s1 = dict(s0, coins=max(0, s0.get('coins', 0) - cost))
     boards = boards_for(s0, prog)
-    keep_boards = boards_for(keep, prog) if sim.allowed_alcohols(keep) else boards
+    keep_boards = boards_for(keep, prog) if sim.drink_modifier(keep) else boards
     hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
     hl += ((prog or {}).get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0
     diffs, wk, ws = [], 0, 0
     t0 = time.time()
     for i in range(n):
+        keep = sim.with_rules(s0, offer_ab, random.Random(seed * 7 + i), prog)
         g = game.Game(dict(keep, hand_limit_total=hl), prog, rng=random.Random(seed * 100003 + i), boards=keep_boards)
         r = g.play(); vk = playout_value(g, r); wk += r == 'win'
-        g = game.Game(dict(s1, hand_limit_total=hl), prog, rng=random.Random(seed * 100003 + i), boards=boards)
-        ab = random.Random(seed * 7 + i).choices([a for a, w in others], weights=[w for a, w in others])[0]   # own dice: the pair shares the rest
-        g.s.update(sim.with_rules(dict(g.s, fam_effects=[]), ab)); g.rule_left = 1
+        rng = random.Random(seed * 7 + i)
+        ab = rng.choices([a for a, w in others], weights=[w for a, w in others])[0]
+        swapped = sim.with_rules(s1, ab, rng, prog)
+        swap_boards = None if sim.drink_modifier(swapped) != sim.drink_modifier(s0) else boards
+        g = game.Game(dict(swapped, hand_limit_total=hl), prog, rng=random.Random(seed * 100003 + i), boards=swap_boards)
         r = g.play(); ws += r == 'win'
         diffs.append(playout_value(g, r) - vk)
         if time.time() - t0 > budget and len(diffs) >= 30: break

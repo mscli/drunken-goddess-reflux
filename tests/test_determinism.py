@@ -10,7 +10,8 @@ from test_search import PROG, needs_data
 
 # Baseline SHA-256 digests (300 playouts + 108 advise checks). Re-recorded on purpose when the rules changed:
 # Femme's pick is uniform (GA_Fam_SelectGlass), Heaven or Hell is a choice of face, a Pukey Kiss drops queued draws
-BASELINE_PLAYOUTS_SHA256 = 'd01e79311227c5b59258e3295bcb9feddadc840dbc8da13d6c1f9ff53d2d970e'
+# Re-recorded for weighted rule pairs, hand effects, drink transforms and Double's gauge multiplier.
+BASELINE_PLAYOUTS_SHA256 = '0fbec5c0433a516c5051ac811c90d9184b2e8b14cc75bcdcc67b04a114c3148a'
 BASELINE_ADVISE_SHA256 = '82bbc62d266d7d11ac80293913d4e8b56d2b5c531bc53d9909ca12a1dcea961b'
 
 

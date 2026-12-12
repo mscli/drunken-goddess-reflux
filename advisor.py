@@ -332,13 +332,17 @@ def fam_pick(ctx, board, mine):
 
 
 # ---------- outcomes ----------
-def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
+def resolve(ctx, mine, fams, kiss=False, my_mult=1.0, *, assigned=False):
     """mine: glasses you drink; fams: list of (prob, [glasses Femme drinks]).
     Returns list of (prob, p_cur, p_max, f_cur, won, lost).
     Per-drink effects follow the game's DrinkResultEffects (read from its code): Demon's Liver / Bad Buzz add their
     value (AddAlcohol, no clamp), Double-Fist halving truncates (MultiplyAlco), Demon's Decree turns her gain into a
     loss of at most her current intoxication (InvertAlcohol), Last Call resets a non-Overkill finish to max - 6
     (OverkillOnly). Femme drinks first. Intoxication never goes below 0."""
+    if not assigned and ctx.s.get('reverse_select'):
+        # TakeSelectedGlass (4dc76b0) takes a non-null selection belonging
+        # to the other drinker. Selection order and the uniform pick stay put.
+        return [o for p, fg in fams for o in resolve(ctx, fg, [(p, mine)], kiss, my_mult, assigned=True)]
     P, F = ctx.P, ctx.F
     p_cur, p_max = P['cur'], P['max']
     f_cur, f_max = F['cur'], F['max']
@@ -481,6 +485,8 @@ def value(ctx, outs, cards=(), gain=(), livers=None):
 
 def _resolve_ev(ctx, mine, fams, kiss, my_mult, has9, has7, cards_t, scale=1.0, ev=0.0):
     """combined resolve + depth-1 EV without allocating outcome tuples"""
+    if ctx.s.get('reverse_select'):
+        return ev + scale * value(ctx, resolve(ctx, mine, fams, kiss, my_mult), cards_t)[0]
     P, F = ctx.P, ctx.F
     p_cur, p_max = P['cur'], P['max']
     f_cur, f_max = F['cur'], F['max']
@@ -590,6 +596,9 @@ def _calc_score(ev, cards, ctx):
 
 def plain_board_score(ctx, glasses):
     """fast best plain-take score for a candidate board (hand=[] and depth=1)"""
+    if ctx.s.get('reverse_select'):
+        advice = _advise(dict(ctx.s, glasses=glasses, hand=[]), depth=1)
+        return advice['best'].score if advice else -1e18
     n = len(glasses)
     if n < 2: return -1e18
     if n == 3 and glasses[0].get('loc') and glasses[1].get('loc') and glasses[2].get('loc') \
@@ -780,7 +789,7 @@ class Line:
         cards_t = tuple(cards) if cards else ()
         if cards and (9 in cards or 6 in cards):
             n, self.bonus_chance = bonus_checks(cards[-1], level)
-            gain = (1,) * n
+            gain = _calc_gain(mine, cards) + (1,) * n
             self.gain = gain
             self.ev, self.p_win, self.p_bust = value(ctx, outs, cards_t, gain, self.livers)
         elif ctx.cont:
@@ -836,8 +845,54 @@ def _build_line(rec):
     return m
 
 
+def _reverse_finishers(ctx, board, have, steps, cards, est):
+    """Keep the draw, Doping count and gauge attached to each possible recipient."""
+    lines = []
+
+    def add(text, take, selected, picks, cid=None):
+        used = cards + [cid] if cid else cards
+        level = max(have[cid]) if cid else 1
+        branches = []
+        for prob, received, mult in picks:
+            if not prob: continue
+            outs = resolve(ctx, received, [(1., selected)], cid == 9, mult, assigned=True)
+            branch = Line(steps + [text], outs, take, used, ctx, est, mine=received, level=level)
+            branch.received = tuple(g['pos'] for g in received)
+            branches.append((prob, branch))
+        line = Line.__new__(Line)
+        line.__dict__.update(branches[0][1].__dict__)
+        line.branches = [b for _, b in branches]
+        line.outs = [(p,) + b.outs[0][1:] for p, b in branches]
+        line.fam_counts = (len(selected),) * len(branches)
+        for key in ('ev', 'score', 'p_win', 'p_bust'):
+            setattr(line, key, sum(p * getattr(b, key) for p, b in branches))
+        lines.append(line)
+
+    for i, g in enumerate(board):
+        rem = board[:i] + board[i + 1:]
+        picks = [(p, [f], 1.) for p, f in fam_pick(ctx, board, [g])]
+        pos = g['pos']
+        text = f"give Femme {POS[pos]} ({fmt(g['abv'])})"
+        add(text, pos, [g], picks)
+        if 9 in have: add('Pukey Kiss, ' + text, pos, [g], picks, 9)
+        if len(rem) != 2: continue
+        if 5 in have:
+            fail = bell_fail(max(have[5]))
+            add('Bell of Confusion, ' + text, pos, [g],
+                [(1 - fail, rem, 1.)] + [(p * fail, f, m) for p, f, m in picks], 5)
+        if 2 in have:
+            half, cut = double_fist_halving(max(have[2]))
+            add(f"Double-Fist: give Femme {POS[rem[0]['pos']]} + {POS[rem[1]['pos']]}", None, rem,
+                [(1 - half, [g], 1.), (half, [g], cut)], 2)
+        if 6 in have:
+            add(f'Breakthrough: smash {POS[pos]}', None, [], picks, 6)
+    return lines
+
+
 def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
     """all ways to end the turn from board G; have = {card_id: [levels]} still playable"""
+    if ctx.s.get('reverse_select'):
+        return _reverse_finishers(ctx, G, have, pre_steps, pre_cards, est)
     nG = len(G)
     has9 = 9 in have
     lvl9 = max(have[9]) if has9 else 0
@@ -1034,6 +1089,8 @@ def advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
 
 
 def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
+    if fast and (s.get('reverse_select') or any(h.get('id') == 10 for h in s['hand'])):
+        fast = False
     ctx = Ctx(s, extra_req)
     raw_glasses = s['glasses']
     if len(raw_glasses) == 3 and raw_glasses[0].get('loc') and raw_glasses[1].get('loc') and raw_glasses[2].get('loc') \
@@ -1221,6 +1278,16 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
         return dict(best=_build_line(best_box[0]))
 
     lines = finishers(ctx, G, have, [], [])
+    if 10 in have:
+        # The hand is unknown until activation. Offer a reset followed by a
+        # plain take, then re-plan from the newly observed hand.
+        resets = finishers(ctx, G, {}, ['Resetting Shot (recheck the new hand)'], [10])
+        level = max(have[10])
+        chance = card_effect(10, level, 'AddDrawCard').get('RandomPercent', (0, 25, 50, 100)[level - 1]) / 100
+        for line in resets:
+            for branch in getattr(line, 'branches', [line]):
+                branch.reset_check = chance
+        lines.extend(resets)
     for txt, G2, cid in setups(G, have):
         c1 = after(ctx, cid, have)
         hv1 = now_playable(c1, (cid,))
@@ -1262,10 +1329,17 @@ def next_boards(s, ctx):
     pats = next((v['DrinkDeckPatterns'] for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), None)         or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
             {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
     import sim
-    allowed = sim.allowed_alcohols(s)
+    prog = live_progress() or {}
+    if k.get('drinks') and (prog.get('UnlockedDrinks') or sim.drink_modifier(s)):
+        import planner
+        # The depth-two leaf only uses ABV. Combine equivalent boards before scoring.
+        odds = {}
+        for p, board in planner.board_odds(s, prog, k, ctx.abv_mult):
+            key = tuple(sorted((g['alc'] for g in board), reverse=True))
+            odds[key] = odds.get(key, 0) + p
+        return [(p, list(key)) for key, p in odds.items()]
     weak, strong = 1, 5
-    if allowed:   # rules that restrict the drinks (e.g. only strong ones, or only Water/Hellspirytus)
-        weak, strong = min(allowed), max(allowed)
+    if any('Armageddon' in a for a, _ in s.get('fam_effects', [])): weak, strong = -3, 9
     m = ctx.abv_mult
     out = []
     tw = sum(p['Weight'] for p in pats)
@@ -1279,6 +1353,8 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
     """value of the state after this turn = expected best play on next turn's board (then the static leaf)"""
     import sim
     fresh = Ctx(sim.expired(s))
+    if fresh.s is not s:
+        hand = [dict(h, sealed=f.get('sealed', False)) for h, f in zip(hand, fresh.s['hand'])]
     boards = next_boards(fresh.s, fresh)
     memo = {}
 
@@ -1387,8 +1463,8 @@ def _cooled(ctx, levels):
 
 
 def outcome_line(line, index):
-    """the line that outcome index of line plays out (every line is one line now: Heaven or Hell is a choice)"""
-    return line
+    """Per-pick draw effects can differ under reverse selection."""
+    return line.branches[index] if hasattr(line, 'branches') else line
 
 
 def coin_want(line):

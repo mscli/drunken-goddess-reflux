@@ -25,6 +25,7 @@ _RULE_ABILITIES = {}
 _BOARDS_CUM_CACHE = {}
 _BOARD_GROUPS_CACHE = {}
 _BOARD_ODDS_CACHE = {}
+_PAIR_CACHE = {}
 _MAIN_RULE = {}
 
 
@@ -40,13 +41,14 @@ def _k_cache(k=None):
         _SPECIAL_DRINKS = frozenset(
             f"DA_Drink_{x.get('DrinkID', 0):04d}"
             for x in (k.get('drinks') or {}).values() if x.get('bIsSpecial')
-        )
+        ) or frozenset(f'DA_Drink_{i:04d}' for i in range(50, 121, 10))
         _GAME_LEVELS = {g.get('LevelIndex'): g for g in (k.get('game_levels') or {}).values() if 'LevelIndex' in g}
         _RULE_ABILITIES = {}
         _MAIN_RULE.clear()
         for v in (k.get('main_rule') or {}).values():
             if isinstance(v, dict): _MAIN_RULE.update(v)
         _BOARD_ODDS_CACHE.clear()
+        _PAIR_CACHE.clear()
     return k
 
 
@@ -110,12 +112,84 @@ def card(cid, ranks=None):
     return e
 
 
-def rule_ok(asset, prog, s, _unl=None, _n_spec=None):
-    """Femme can offer this rule now: enabled, required drinks / unlocked specials met, and she is at or above its
-    RequiredFamAlcoholPercent (the game's eligibility check, 4dcdde0)"""
-    k = _k_cache()
-    d = (k.get('fam_rules') or {}).get(asset)
-    if not d: return True   # not in the dump: assume offerable
+def rule_scale(mode, cur, maximum):
+    """4ded330 and the inlined combo copy at 4df3787."""
+    if mode == 1: return min(1, max(0, cur / maximum)) if maximum > 0 else 0
+    return 2 if mode == 2 and maximum > 0 and 2 * cur >= maximum else 1
+
+
+def compatible_pair(k, a, b):
+    # 4ded4e0 rejects equal assets and intersections of the tags built
+    # by 4dcdfc0. Fixed pairs bypass this check.
+    groups = ({'Armageddon', 'Astakila', 'SuddenDeath', 'Chaser', 'HellSpiritus'},
+              {'BrainFog', 'TrickTax'}, {'ChangeAllTricksRandom', 'Hangover', 'ReplaceRandomTrick'},
+              {'LockRandomTrickType', 'SealRandomTricks'}, {'MultiplyGlassAlcohol', 'MultiplyCostCoin'})
+    if a == b: return False
+    left, right = ({x for x, _ in planner.rule_abilities(k, asset)} for asset in (a, b))
+    return not any(left & group and right & group for group in groups)
+
+
+def offer_sources(k, gl, prog, s, force_pair=False):
+    """Weighted pair and single tables shared by simulation, endgame and swaps."""
+    fc, fm = s['fam']['cur'], s['fam']['max']
+    def weight(row):
+        return row['Weight'] * rule_scale(row.get('WeightScaling'), fc, fm)
+    _k_cache(k)
+    unl = set(prog.get('UnlockedDrinks') or [])
+    count = len(unl & _SPECIAL_DRINKS)
+    eligible = {}
+    def ok(a):
+        if a not in eligible: eligible[a] = rule_ok(a, prog, s, unl, count, k)
+        return eligible[a]
+    pool = [(x['SkillItem'], weight(x)) for x in gl.get('FamSkillItems') or []
+            if x['Weight'] > 0 and ok(x['SkillItem'])]
+    combos = [(x, weight(x)) for x in gl.get('FamSkillCombos') or [] if weight(x) > 0 and
+              (len(pool) >= 2 if x.get('bRandomPair') else ok(x['SkillItem']) and ok(x['PartnerSkillItem']))]
+    chance = min(1, max(0, gl.get('FamSkillComboBaseChance') or 0)) * rule_scale(1, fc, fm)
+    if force_pair: chance = 1
+    def abilities(a):
+        if a not in _RULE_ABILITIES:
+            _RULE_ABILITIES[a] = planner.rule_abilities(k, a)
+        return _RULE_ABILITIES[a]
+
+    # 4df3b80: each attempt draws two independent singles. Given success,
+    # an ordered pair's probability is proportional to the product of weights.
+    singles = [(abilities(a), w) for a, w in pool if w > 0]
+    fixed = [(abilities(x['SkillItem']) + abilities(x['PartnerSkillItem']), w)
+             for x, w in combos if not x.get('bRandomPair')]
+    random_weight = sum(w for x, w in combos if x.get('bRandomPair'))
+    if not random_weight: return fixed, singles, chance
+    key = tuple(pool)
+    if key not in _PAIR_CACHE:
+        pairs = [(abilities(a) + abilities(b), wa * wb) for a, wa in pool for b, wb in pool
+                 if wa * wb > 0 and compatible_pair(k, a, b)]
+        total = sum(w for a, w in pairs)
+        fail = (1 - total / sum(w for a, w in pool)**2)**32 if total else 1
+        if len(_PAIR_CACHE) >= 128: _PAIR_CACHE.clear()
+        _PAIR_CACHE[key] = ([(a, w / total) for a, w in pairs], fail)
+    pairs, fail = _PAIR_CACHE[key]
+    fixed_weight = sum(w for a, w in fixed)
+    if force_pair and fixed:
+        fixed = [(a, w * (1 + random_weight * fail / fixed_weight)) for a, w in fixed]
+    else:
+        chance *= 1 - random_weight * fail / (fixed_weight + random_weight)
+    return fixed + [(a, w * random_weight * (1 - fail)) for a, w in pairs], singles, chance
+
+
+def offer_distribution(combos, pool, chance):
+    out = []
+    chance = chance if combos else 0
+    for table, share in ((combos, chance), (pool, 1 - chance)):
+        if share <= 0: continue
+        total = sum(w for _, w in table)
+        if total: out.extend((a, share * w / total) for a, w in table)
+    return out
+
+
+def rule_ok(asset, prog, s, _unl=None, _n_spec=None, k=None):
+    """Eligibility at 4dcdde0."""
+    k = _k_cache(k)
+    d = (k.get('fam_rules') or {}).get(asset) or modes.FALLBACK_RULE_REQUIREMENTS.get(asset, {})
     if not d.get('bIsEnabled', True): return False
     unl = _unl if _unl is not None else set((prog or {}).get('UnlockedDrinks') or [])
     req_d = d.get('RequiredUnlockedDrinks')
@@ -148,7 +222,7 @@ class Game:
         hand = [{**(card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in s['hand']]   # old logs lack rank_req
         self.s = dict(s, player=dict(P), fam=dict(F), hand=[h for h in hand if 'rank_req' in h],
                       glasses=list(s.get('glasses') or []), fam_effects=list(s.get('fam_effects') or []))
-        self.board_limits = (sim.allowed_alcohols(s), s.get('drink_draw') or {})
+        self.board_limits = sim.drink_modifier(s)
         if not s.get('hand_limit_total'):
             self.s['hand_limit_total'] = (self.prog.get('BaseHandLimit') or s.get('hand_limit') or 0) + sum(
                 (self.prog.get(key) or {}).get('HandLimitBonus', 0) for key in ('CachedPassiveTotals', 'ActiveRoundTotals'))
@@ -167,9 +241,9 @@ class Game:
             if 'SpecialDrinkRateBoosts' not in dd:
                 dd['SpecialDrinkRateBoosts'] = list(art['SpecialDrinkRateBoosts'])
                 self.s['drink_draw'] = dd
-                self.board_limits = (sim.allowed_alcohols(self.s), dd)
+                self.boards = None
         self.s['hard'] = modes.is_hard(self.prog, s)
-        self.rule_left = 1 if self.s['fam_effects'] else 0   # an active rule ends after this turn
+        self.rule_left = 1 if self.s['fam_effects'] or s.get('reverse_select') else 0   # an active rule ends after this turn
         self.gauge = s.get('rule_gauge', 0) or 0
         self.overflow = s.get('rule_overflow', 0)
         self.perm_lost = 0
@@ -193,17 +267,13 @@ class Game:
     # ---------- the board ----------
     def _ensure_boards(self):
         s = self.s
-        dd = s.get('drink_draw') or {}
-        if not dd and not s.get('fam_effects'):
-            limits = ([], {})
-        else:
-            limits = (sim.allowed_alcohols(s), dd)
+        limits = sim.drink_modifier(s)
         if self.boards is None or limits != self.board_limits:
             k = _k_cache()
             try:
-                dd_key = tuple(sorted((a, tuple(v) if isinstance(v, list) else v) for a, v in dd.items())) if dd else ()
+                dd_key = repr(limits) if limits else ()
                 unl_key = tuple(self.prog.get('UnlockedDrinks') or ())
-                bkey = (tuple(limits[0]), dd_key, unl_key)
+                bkey = (modes.is_hard(self.prog, s), dd_key, unl_key)
                 cached = _BOARD_ODDS_CACHE.get(bkey)
             except TypeError:
                 bkey = None; cached = None
@@ -327,7 +397,7 @@ class Game:
         self.perm_lost += line.perm_lost
         self.cool_off_used += line.cards.count(3)
         s['coins'] = s.get('coins', 0) - ctx.trick_cost * len(line.cards)
-        triple = ctx.abv_mult >= 3   # read before this turn's rule is cleared (gauge x3 under Triple)
+        gauge_mult = max(1, round(ctx.abv_mult))  # 4dd4a5e, 4df7316
         s['player'] = dict(s['player'], cur=pc, max=pm,
                            glasses_drunk=(s['player'].get('glasses_drunk') or 0) + line.drank)
         s['fam'] = dict(s['fam'], cur=fc)
@@ -352,6 +422,7 @@ class Game:
         for c in line.cards:
             for i, h in enumerate(hand):
                 if h['id'] == c: del hand[i]; break
+        if 10 in line.cards: hand = self.reset_hand(hand, line)
         if 9 in line.cards: hand = []
         hand = [dict(h, turns_left=h.get('turns_left', 2) - 1) if h['id'] in advisor.PASSIVE_OFFSETS else h
                 for h in hand if h.get('turns_left', 2) > 1]
@@ -386,18 +457,22 @@ class Game:
         if self.rule_left:
             s.update(sim.expired(s))
             self.rule_left = 0
-        mult = 3 if triple else 1
-        total = self.gauge + self.overflow + n_fam * mult
+        total = self.gauge + self.overflow + n_fam * gauge_mult
         self.gauge, self.overflow = min(total, GAUGE_MAX), max(total - GAUGE_MAX, 0)
         if self.gauge >= GAUGE_MAX:
             if self.overflow: self.gauge = min(self.overflow, GAUGE_MAX); self.overflow -= self.gauge
             else: self.gauge = 0
             ab = self.random_rule()
             if ab:
-                s.update(sim.with_rules(dict(s, fam_effects=[]), ab))
+                s.update(sim.with_rules(dict(s, fam_effects=[]), ab, self.rng, self.prog))
                 self.rule_left = 1
         s['rule_gauge'], s['rule_overflow'] = self.gauge, self.overflow
         return None
+
+    def reset_hand(self, hand, line):
+        hand = sim.randomize_hand(hand, self.s, self.prog, self.rng)
+        if line.reset_check and self.rng.random() < line.reset_check: hand.append(card(1))
+        return hand
 
     def draw_restart(self, line):
         """both bust: the game calls it a draw (BustBoth -> CS_Battle_Draw) and RestartRoundForDraw (4df5f80) starts
@@ -413,6 +488,7 @@ class Game:
         for c in line.cards:
             for i, h in enumerate(hand):
                 if h['id'] == c: del hand[i]; break
+        if 10 in line.cards: hand = self.reset_hand(hand, line)
         if 9 in line.cards: hand = [card(1) for c in line.gain if c == 1]   # the Kiss's queued replacement Checks
         s['hand'] = [dict(h, sealed=False, facedown=False) for h in hand if h]
         s.update(sim.expired(s))
@@ -429,49 +505,12 @@ class Game:
         return self.rng.choices((1, 2, 3), weights=advisor.draw_weights(hand))[0]
 
     def rule_sources(self):
-        """(pairs, single rules, chance of a pair) Femme's offer is drawn from, as the game's SelectRandomFamSkillItem
-        builds them (read from its code):
-        - a rule is eligible if enabled, its required drinks / number of unlocked specials are met, and Femme is
-          at or above its RequiredFamAlcoholPercent (Astaquila: drink 120 - unlocked with the Goddess Fragment - and 50%)
-        - a pair is offered with chance FamSkillComboBaseChance x her cur/max (pairs come late in a showdown)
-        - weights x WeightScaling: 0 = 1, 1 = her cur/max, 2 = a boost once she is at half her max (x2 est.)
-        Each source is [(abilities, weight)]."""
         k = _k_cache()
         gl = modes.fam_rule_level_data(self.prog, k) if modes.is_challenge(self.prog, self.s) else self.level_data()
-        if not gl: return [], [], 0.0
-        fc, fm = self.s['fam']['cur'], self.s['fam']['max']
-        ratio = min(max(fc / fm, 0.0), 1.0) if fm > 0 else 0.0
-        ok = lambda a: rule_ok(a, self.prog, self.s)
-
-        def scale(mode):
-            return 1.0 if not mode else ratio if mode == 1 else (2.0 if fm > 0 and 2 * fc >= fm else 1.0)
-
-        def abilities(assets):
-            out = []
-            for a in assets:
-                ab = _RULE_ABILITIES.get(a)
-                if ab is None:
-                    ab = _RULE_ABILITIES[a] = planner.rule_abilities(k, a)
-                out.extend(ab)
-            return out
-        pool = [(abilities((x['SkillItem'],)), x['Weight'] * scale(x.get('WeightScaling'))) for x in gl.get('FamSkillItems') or []
-                if ok(x['SkillItem'])]
-        combos = [(abilities((x['SkillItem'], x['PartnerSkillItem'])), x['Weight'] * scale(x.get('WeightScaling')))
-                  for x in gl.get('FamSkillCombos') or [] if not x.get('bRandomPair') and ok(x['SkillItem']) and ok(x['PartnerSkillItem'])]
-        pool = [(a, w) for a, w in pool if w > 0]; combos = [(a, w) for a, w in combos if w > 0]
-        cc = min(max(gl.get('FamSkillComboBaseChance') or 0, 0.0), 1.0) * ratio
-        return combos, pool, cc
+        return offer_sources(k, gl or {}, self.prog, self.s)
 
     def rule_offers(self):
-        """Femme's offer distribution [(probability, abilities)]; an empty ability list is 'no rule'"""
-        combos, pool, cc = self.rule_sources()
-        out = []
-        for src, share in ((combos, cc if combos else 0.0), (pool, 1 - cc if combos else 1.0)):
-            if share <= 0: continue
-            tw = sum(w for a, w in src)
-            if tw <= 0: out.append((share, [])); continue
-            out += [(share * w / tw, a) for a, w in src]
-        return out
+        return [(p, a) for a, p in offer_distribution(*self.rule_sources())] or [(1.0, [])]
 
     def random_rule(self):
         """one offer: the pair roll (only when pairs exist), then a weighted pick (the random stream is fixed by

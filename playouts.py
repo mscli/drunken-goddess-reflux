@@ -90,7 +90,7 @@ class Decision:
             g = _Game(self.base, self.prog, rng=random.Random(self.seed * 100003 + i))
             g.apply(line)  # forced nonterminal outcome, including draws and the next rule
             g.deadline = deadline
-            g.board_limits = (sim.allowed_alcohols(g.s), g.s.get('drink_draw') or {})
+            g.board_limits = sim.drink_modifier(g.s)
             key = repr(g.board_limits)
             if key not in self.decks:
                 boards = planner.board_odds(g.s, g.prog, advisor.K)

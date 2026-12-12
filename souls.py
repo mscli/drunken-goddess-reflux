@@ -651,8 +651,9 @@ def _search_event_lines(prog, target=None):
     # 1. Rabbits (coin and memo rabbits both pay +50 coins and spend 0 searches)
     rabbits = [x for x in spots if not x.get('done') and ('Rabbit' in (x.get('kind') or '') or x.get('id') in (20, 21, 22, 23, 24, 25, 28, 30))]
     if rabbits:
+        from planner import RABBIT_COINS
         ids = ', '.join(str(x.get('id')) for x in rabbits if x.get('id') is not None)
-        out.append(f"> Catch rabbit{'s' if len(rabbits) > 1 else ''}" + (f" (spot {ids})" if ids else '') + ": +50 coins each, free (0 searches)")
+        out.append(f"> Catch rabbit{'s' if len(rabbits) > 1 else ''}" + (f" (spot {ids})" if ids else '') + f": +{RABBIT_COINS} coins each, free (0 searches)")
     # 2. Femme's room door (when FamInRoom after overkill win at L3+)
     if (prog or {}).get('bFamInRoom'):
         nights = (prog or {}).get('OneNightCount') or 0

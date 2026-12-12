@@ -250,10 +250,31 @@ LEVELS = {
     },
 }
 
-# Fallback abilities for L1/L2 rules that may not yet be in knowledge.json
+# Cooked asset defaults for rules absent from a partial live dump.
 FALLBACK_RULE_ABILITIES = {
+    'DA_FamSkillItem_0001': [('MultiplyGlassAlcohol', 2), ('MultiplyCostCoin', 2)],
+    'DA_FamSkillItem_0002': [('MultiplyGlassAlcohol', 3), ('MultiplyCostCoin', 3)],
     'DA_FamSkillItem_0003': [('Chaser', 0)],
     'DA_FamSkillItem_0004': [('HellSpiritus', 0)],
+    'DA_FamSkillItem_0006': [('Astakila', 0)],
+    'DA_FamSkillItem_0007': [('ChangeAllTricksRandom', 0)],
+    'DA_FamSkillItem_0008': [('SuddenDeath', 0)],
+    'DA_FamSkillItem_0009': [('BrainFog', 0)],
+    'DA_FamSkillItem_0011': [('Armageddon', 0)],
+    'DA_FamSkillItem_0012': [('LockRandomTrickType', 0)],
+    'DA_FamSkillItem_0013': [('FamDrinkReducesAlcohol', 0)],
+    'DA_FamSkillItem_0014': [('OverkillOnlyFinish', 0)],
+    'DA_FamSkillItem_0015': [('Hangover', 0)],
+    'DA_FamSkillItem_0017': [('PlayerMaxDownUnlessStronger', 0)],
+    'DA_FamSkillItem_0018': [('SealRandomTricks', 0)],
+    'DA_FamSkillItem_0019': [('TrickTax', 0)],
+}
+FALLBACK_RULE_REQUIREMENTS = {
+    'DA_FamSkillItem_0005': dict(bIsEnabled=False),
+    'DA_FamSkillItem_0006': dict(RequiredUnlockedDrinks=['DA_Drink_0120'], RequiredFamAlcoholPercent=50),
+    'DA_FamSkillItem_0007': dict(RequiredUnlockedSpecialDrinkCount=2),
+    'DA_FamSkillItem_0010': dict(bIsEnabled=False),
+    'DA_FamSkillItem_0016': dict(bIsEnabled=False),
 }
 
 KEY_ASSET_TO_ID = {

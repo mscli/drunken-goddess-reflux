@@ -4,39 +4,149 @@ effects the game uses (Brain Fog +20 card requirement, Trick Tax 100 coins per c
 drink limits, Double/Triple ABV, Demon's Decree, Last Call, Astaquila halving her intoxication)."""
 import random
 
-DECK_LIMITS = {'SuddenDeath': [5, 9], 'Armageddon': [-3, 9]}
+# CDO overrides for the drink-draw abilities. SourceType 1 matches a strength
+# class, 2 matches every drink. Only Sudden Death builds an ABV whitelist.
+TRANSFORMS = {
+    'Armageddon': [(1, 1, 40, 100), (1, 0, 30, 100)],
+    'Astakila': [(0, 20, 120, 100)],
+    'Chaser': [(2, None, 30, 30)],
+    'HellSpiritus': [(1, 1, 40, 20), (0, 10, 40, 100)],
+}
+
+
+def drink_modifier(s):
+    live = s.get('drink_draw') or {}
+    if live.get('AllowedAlcohols') or live.get('AdditionalTransformRules'): return live
+    mod = dict(live)
+    seen = set()
+    for name, _ in s.get('fam_effects') or []:
+        key = name.removesuffix('_C').split('_')[-1]
+        if key in seen: continue
+        seen.add(key)
+        if key == 'SuddenDeath':
+            mod.update(AllowedAlcohols=[5, 9], TemporarilyDrawableDrinks=['DA_Drink_0040'])
+        if key == 'Chaser':
+            mod['TemporarilyDrawableDrinks'] = ['DA_Drink_0030']
+        for kind, source, target, rate in TRANSFORMS.get(key, ()):
+            mod.setdefault('AdditionalTransformRules', []).append(dict(
+                SourceType=kind, SourceAlcoholType=source if kind == 1 else 0,
+                SourceDrink=f'DA_Drink_{source:04d}' if kind == 0 else None,
+                TargetDrink=f'DA_Drink_{target:04d}', Rate=rate, bRequireTargetUnlocked=False))
+    return mod
 
 
 def allowed_alcohols(s):
-    allowed = (s.get('drink_draw') or {}).get('AllowedAlcohols')
-    if allowed: return allowed
-    for name, _ in s.get('fam_effects') or []:
-        key = name.removesuffix('_C').split('_')[-1]
-        if key in DECK_LIMITS: return DECK_LIMITS[key]
-    return []
+    return drink_modifier(s).get('AllowedAlcohols') or []
+
+
+def randomize_hand(hand, s, prog, rng):
+    """4e08360: one uniform draw per selectable card, with replacement."""
+    import advisor
+    prog = prog or advisor.live_progress() or {}
+    unlocked = prog.get('UnlockedSkillItems') or ['1', '2', '3']
+    pool = set()
+    cards = (advisor.K or {}).get('cards', {})
+    for ref in unlocked:
+        key = str(ref).split()[0].split('_')[-1]
+        if not key.isdigit(): continue
+        cid = int(key)
+        data = cards.get(str(cid), {})
+        if data.get('RandomDrawRate', int(cid in (1, 2, 3))) > 0 and data.get('bCanSelect', True):
+            pool.add(cid)
+    allowed = allowed_alcohols(s)
+    for name in prog.get('UnlockedDrinks') or []:
+        did = int(name.split()[0].split('_')[-1])
+        cid = advisor.special_card(did)
+        drink = (advisor.K or {}).get('drinks', {}).get(str(did), {})
+        if cid and drink.get('bIsEnabled', True) and not drink.get('bDrawOnlyByTransform') and (
+                not allowed or drink.get('Alcohol') in allowed):
+            pool.add(cid)
+    choices = sorted(pool)
+    if not choices: return hand
+    changed = [(advisor.card_entry(rng.choice(choices)) or h)
+               if h.get('can_select', True) and h['id'] not in advisor.PASSIVE_OFFSETS else h for h in hand]
+    if 'limit_type' in s: seal_other_types(changed, s['limit_type'])
+    return changed
+
+
+def seal_other_types(hand, keep):
+    """Limit also listens for changes to the hand (4dd2db0)."""
+    import advisor
+    for i, h in enumerate(hand):
+        if h['id'] != keep and h['id'] not in advisor.PASSIVE_OFFSETS and not h.get('sealed'):
+            hand[i] = dict(h, sealed=True, rule_seal=True)
+
+
+def alter_hand(s, ability, rng, prog):
+    import advisor
+    hand = s['hand']
+    if not hand: return
+    if ability == 'ChangeAllTricksRandom':
+        s['hand'] = randomize_hand(hand, s, prog, rng)
+    elif ability in ('Hangover', 'ReplaceRandomTrick'):
+        candidates = [i for i, h in enumerate(hand) if h['id'] != 201]
+        if not candidates: return
+        i = rng.choice(candidates)
+        old = hand[i]['id']
+        del hand[i]
+        buzz = advisor.card_entry(201) or dict(id=201, can_select=False, rank_req=[0], sealed=False, facedown=False)
+        hand.append(buzz)
+        buffs = list(s['player'].get('buffs', []))
+        if old in advisor.PASSIVE_OFFSETS:
+            for j, b in enumerate(buffs):
+                if advisor.is_offset(b) and b['value'] == advisor.PASSIVE_OFFSETS[old]:
+                    del buffs[j]
+                    break
+        buffs.append(dict(effect='OffsetAlcoholResult', value=1))
+        s['player'] = dict(s['player'], buffs=buffs)
+    elif ability in ('LockRandomTrickType', 'SealRandomTricks'):
+        s['simulated_seal'] = True
+        candidates = [i for i, h in enumerate(hand) if not h.get('sealed') and h['id'] not in advisor.PASSIVE_OFFSETS]
+        if not candidates: return
+        if ability == 'LockRandomTrickType':
+            ctx = advisor.Ctx(s)
+            usable = [i for i in candidates if ctx.usable(hand[i], ctx.P['cur'], ctx.P['max'], s.get('coins', 0))]
+            types = list(dict.fromkeys(hand[i]['id'] for i in usable or candidates))
+            keep = rng.choice(types)
+            if keep == 1 and rng.choice((True, False, False)): keep = rng.choice(types)
+            s['limit_type'] = keep
+            seal_other_types(hand, keep)
+        else:
+            seal = [i for i in candidates if rng.choice(range(4 if hand[i]['id'] == 1 else 3)) == 0]
+            if not seal: seal = [rng.choice(candidates)]
+            for i in seal: hand[i] = dict(hand[i], sealed=True, rule_seal=True)
 
 
 def expired(s):
     """Remove this turn's modifiers before the next offer."""
-    if not s.get('fam_effects'): return s
+    if not s.get('fam_effects') and not s.get('reverse_select'): return s
     fam = dict(s['fam'], buffs=[b for b in s['fam'].get('buffs', []) if 'OverkillOnly' not in b['effect']])
-    return dict(s, fam=fam, fam_effects=[], trick_restriction={}, drink_draw={}, coin_use_mult=1,
-                first_used_trick=-1)
+    seal_rule = any('LockRandomTrickType' in a or 'SealRandomTricks' in a for a, _ in s.get('fam_effects', []))
+    hand = [dict(h, sealed=False, rule_seal=False) if h.get('rule_seal') or
+            (h.get('sealed') and seal_rule and not s.get('simulated_seal')) else h for h in s['hand']]
+    draw = {k: v for k, v in (s.get('drink_draw') or {}).items() if k == 'SpecialDrinkRateBoosts'}
+    s = dict(s)
+    s.pop('limit_type', None)
+    s.pop('simulated_seal', None)
+    return dict(s, fam=fam, hand=hand, reverse_select=False, fam_effects=[], trick_restriction={}, drink_draw=draw,
+                coin_use_mult=1, first_used_trick=-1)
 
 
-def with_rules(s, abilities):
+def with_rules(s, abilities, rng=None, prog=None):
     """the snapshot with extra rule abilities [(name, magnitude)] switched on"""
     s2 = dict(s, fam_effects=list(s.get('fam_effects', [])) + list(abilities),
               trick_restriction=dict(s.get('trick_restriction') or {}), drink_draw=dict(s.get('drink_draw') or {}),
               fam=dict(s['fam']), hand=list(s['hand']))
     for a, m in abilities:
-        if a == 'MultiplyCostCoin': s2['coin_use_mult'] = m
+        if a == 'ReverseGlassSelect': s2['reverse_select'] = True
+        elif a == 'MultiplyCostCoin': s2['coin_use_mult'] = m
         elif a == 'BrainFog': s2['trick_restriction']['RequiredAlcoholAddition'] = (s2['trick_restriction'].get('RequiredAlcoholAddition') or 0) + 20
         elif a == 'TrickTax': s2['trick_restriction']['TrickUseCoinCost'] = 100
-        elif a in DECK_LIMITS: s2['drink_draw']['AllowedAlcohols'] = DECK_LIMITS[a]
-        elif a in ('Astakila', 'HalveFamAlcoholAstequila'): s2['fam']['cur'] = s2['fam']['cur'] // 2
-        elif a in ('LockRandomTrickType', 'ChangeAllTricksRandom', 'ReplaceRandomTrick'):
-            s2['hand'] = s2['hand'][::2]   # est.: about half your hand becomes unusable or useless
+        elif a in ('Astakila', 'HalveFamAlcoholAstequila'):
+            s2['fam']['cur'] //= 2
+        elif a in ('LockRandomTrickType', 'ChangeAllTricksRandom', 'ReplaceRandomTrick', 'Hangover', 'SealRandomTricks'):
+            alter_hand(s2, a, rng or random, prog)
+    s2['drink_draw'] = drink_modifier(s2)
     return s2
 
 
@@ -54,8 +164,8 @@ def win_rate(s, abilities=(), n=24, seed=1):
     """(win chance, average turns) over n simulated showdowns; the same seeds are used for every rule set so
     differences come from the rule, not luck"""
     wins = turns = 0
-    s2 = with_rules(s, abilities)
     for i in range(n):
-        w, t = play(s2, random.Random(seed * 1000 + i))
+        rng = random.Random(seed * 1000 + i)
+        w, t = play(with_rules(s, abilities, rng), rng)
         wins += w; turns += t
     return wins / n, turns / n

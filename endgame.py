@@ -34,11 +34,16 @@ class Timeout(Exception):
     pass
 
 
+class HandChoice(Exception):
+    """Expand a uniform hand rewrite separately from the draw and rule script."""
+
+
 class ScriptRng:
     """stands in for game.Game's random source: random() and choices() play a scripted branch (floats and indices);
     without a script it probes: takes the first option and records every call, so the branch structure is known"""
 
-    def __init__(self, script=None):
+    def __init__(self, script=None, hand=()):
+        self.hand = iter(hand)
         self.script = list(script) if script is not None else None
         self.calls = []
 
@@ -50,6 +55,12 @@ class ScriptRng:
         self.calls.append(('choices', tuple(population), tuple(weights) if weights else None))
         i = 0 if self.script is None else self.script.pop(0)
         return [population[i]]
+
+    def choice(self, population):
+        if self.script is None or len(population) == 1: return population[0]
+        index = next(self.hand, None)
+        if index is None: raise HandChoice(len(population))
+        return population[index]
 
     def shuffle(self, x):
         raise RuntimeError('the endgame never draws a set through the simulator')
@@ -65,7 +76,7 @@ def applicable(s):
 def state_key(g):
     s = g.s
     return (s['player']['cur'], s['player']['max'], s['fam']['cur'],
-            tuple(sorted((h['id'], h.get('turns_left', 2)) for h in s['hand'])),
+            tuple(sorted((h['id'], h.get('turns_left', 2), h.get('sealed', False)) for h in s['hand'])),
             tuple(tuple(e) for e in s.get('fam_effects') or []), g.gauge, g.overflow, g.rule_left,
             g.cool_off_used, g.perm_lost, g.kiss_used, s.get('coins', 0),
             tuple(sorted((b['effect'], b['value']) for b in s['player'].get('buffs', []))),
@@ -112,6 +123,7 @@ _POS = {n: i for i, n in enumerate(advisor.POS)}
 
 def drunk_positions(line):
     """the board positions the player drinks on a line (one glass by its take, two for Double-Fist, none for Breakthrough)"""
+    if hasattr(line, 'received'): return line.received
     if line.drank == 0: return ()
     if line.drank == 1: return (line.take,)
     for st in line.steps:
@@ -123,12 +135,13 @@ def drunk_positions(line):
 def gain_on(line, board):
     """the line's draws on another set with the same ABVs (advisor.Line's rule): a house special gives its card unless
     Heaven or Hell turned that glass, every glass drunk gives a base draw; Pukey Kiss and Breakthrough draw by rank"""
-    if 9 in line.cards or 6 in line.cards: return line.gain
+    if 9 in line.cards or (6 in line.cards and not line.drank): return line.gain
     turned = {_POS[m.group(1)] for st in line.steps for m in [re.match(r'Heaven or Hell on (LEFT|MIDDLE|RIGHT)', st)] if m}
     by_pos = {g['pos']: g for g in board}
     pos = drunk_positions(line)
     specials = [advisor.special_card(by_pos[q].get('drink_id')) for q in pos if q in by_pos and q not in turned]
-    return tuple(c for c in specials if c) + (0,) * len(pos)
+    checks = (1,) * line.gain.count(1) if 6 in line.cards else ()
+    return tuple(c for c in specials if c) + (0,) * len(pos) + checks
 
 
 class Solver:
@@ -185,7 +198,9 @@ class Solver:
             if res:
                 terms.append((o[0], (search.playout_value(g, res), 1.0 if res == 'win' else 0.0)))
                 continue
-            if depth == 0:
+            # Reset changes the hand before draws, including their decay.
+            # Sample that line from the pre-draw state as a horizon leaf.
+            if depth == 0 or 10 in forced.cards:
                 for share, board in variants or [(1.0, None)]:
                     f = forced
                     if board is not None:
@@ -221,13 +236,23 @@ class Solver:
                         p = o[0] * pb * pd * pr
                         if p <= MIN_MASS: continue
                         script = [0.0] + ([b] if b is not None else []) + idx + r
-                        g2 = self.game(s, ScriptRng(script), perm_lost, cool_off_used)
-                        self.n_apply += 1
-                        r2 = g2.apply(forced)
-                        if r2:   # cannot happen (the outcome is forced); kept exact anyway
-                            terms.append((p, (search.playout_value(g2, r2), 1.0 if r2 == 'win' else 0.0))); continue
-                        st = State(g2, depth)
-                        terms.append((p, self.states.setdefault(st.key, st)))
+                        pending = [(p, ())]
+                        while pending:
+                            mass, hand = pending.pop()
+                            g2 = self.game(s, ScriptRng(script, hand), perm_lost, cool_off_used)
+                            self.n_apply += 1
+                            try:
+                                r2 = g2.apply(forced)
+                            except HandChoice as choice:
+                                self.check()
+                                count = choice.args[0]
+                                pending.extend((mass / count, hand + (j,)) for j in range(count))
+                                continue
+                            if r2:
+                                terms.append((mass, (search.playout_value(g2, r2), float(r2 == 'win'))))
+                            else:
+                                st = State(g2, depth)
+                                terms.append((mass, self.states.setdefault(st.key, st)))
             self.check()
         return terms
 
@@ -235,7 +260,7 @@ class Solver:
     def boards(self, s):
         """the set odds of a position (cached: they depend only on the drink limits and, for Astaquila, her level)"""
         import sim
-        key = (tuple(sim.allowed_alcohols(s)), str(sorted((s.get('drink_draw') or {}).items())), s['fam']['cur'])
+        key = (repr(sim.drink_modifier(s)), s['fam']['cur'])
         b = self.board_cache.get(key)
         if b is None: b = self.board_cache[key] = search.boards_for(s, self.prog)
         return b
