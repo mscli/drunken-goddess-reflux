@@ -32,7 +32,8 @@ def best_move(s, prog, cool_off_used=0, seed=7, **kw):
     """returns (advise() result with 'best' replaced by the playout winner, [(line, win%, value)])"""
     if SEARCH == 'mcts':
         import mcts
-        return mcts.best_move(s, prog, cool_off_used=cool_off_used, seed=seed)
+        options = {k: kw[k] for k in ('budget', 'workers', 'stratify', 'n_max') if k in kw}
+        return mcts.best_move(s, prog, cool_off_used=cool_off_used, seed=seed, **options)
     return flat_move(s, prog, cool_off_used, seed=seed, **kw)
 
 

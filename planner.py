@@ -137,20 +137,36 @@ def random_board(prog, k, rng, abv_mult=1):
                  ignore_glass_effects=d.get('bIgnorePerGlassAlcoholEffects', False)) for d, x in zip(ds, (-26, 0, 26))]
 
 
+_PLAIN_DRINK_IDS = frozenset((0, 10, 20, 30, 40))
+
+
 def challenge_bonus(s, board, abv_mult=1):
     """Coins the shelf set pays (Challenge Bonus), from the game's CalcDrinkDeckBonus: (sum of ABV + 5 per house
     special) x 1.5 if two glasses share an ABV / x2 if all three do (truncated), then the coin multiplier."""
-    from collections import Counter
-    special = sum(1 for g in board if g.get('drink_id', 0) not in (0, 10, 20, 30, 40))
-    same = max(Counter(g['alc'] for g in board).values()) if board else 1
-    total = sum(g['alc'] for g in board) + 5 * special
+    if len(board) == 3:
+        g0, g1, g2 = board
+        a0, a1, a2 = g0['alc'], g1['alc'], g2['alc']
+        special = (g0.get('drink_id', 0) not in _PLAIN_DRINK_IDS) + (g1.get('drink_id', 0) not in _PLAIN_DRINK_IDS) + (g2.get('drink_id', 0) not in _PLAIN_DRINK_IDS)
+        same = 3 if (a0 == a1 == a2) else (2 if (a0 == a1 or a1 == a2 or a0 == a2) else 1)
+        total = a0 + a1 + a2 + 5 * special
+    else:
+        from collections import Counter
+        special = sum(1 for g in board if g.get('drink_id', 0) not in _PLAIN_DRINK_IDS)
+        same = max(Counter(g['alc'] for g in board).values()) if board else 1
+        total = sum(g['alc'] for g in board) + 5 * special
     total = int(total * 1.5) if same == 2 else total * 2 if same == 3 else total
     return math.floor(max(0, total) * gain_multiplier(s))
 
 
 def gain_multiplier(s):
-    mult = next((m for c, m in s.get('fam_effects', []) if c.endswith('MultiplyCostCoin')), 1)
-    return (s.get('coin_gain_mult') or 1) * (mult or 1)
+    fe = s.get('fam_effects')
+    mult = 1
+    if fe:
+        for c, m in fe:
+            if c.endswith('MultiplyCostCoin'):
+                mult = m or 1
+                break
+    return (s.get('coin_gain_mult') or 1) * mult
 
 
 def slot_odds(k, unlocked_ids, strong, special_mult=1.0, modifier=None):

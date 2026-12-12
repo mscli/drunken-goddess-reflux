@@ -135,6 +135,8 @@ def main():
     if k32.GetLastError() == 183:   # ERROR_ALREADY_EXISTS
         log('another overlay is already running - exiting'); return
     rd = Reader()
+    import playouts
+    playouts.warmup()
     st = State()
     logdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs'); os.makedirs(logdir, exist_ok=True)
     root = tk.Tk(); root.overrideredirect(True); root.attributes('-topmost', True)
