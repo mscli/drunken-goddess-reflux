@@ -1450,7 +1450,8 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
     memo = {}
 
     def cont(pc, pm, fc, used, gain=(), lost_max=0, livers=()):
-        key = (pc, pm, fc, used, gain, livers, lost_max)
+        # the order the cards were played in does not matter to the next turn (only which ones are gone)
+        key = (pc, pm, fc, used if len(used) < 2 else tuple(sorted(used)), gain, livers, lost_max)
         if key in memo: return memo[key]
         left = list(hand)
         if 9 in used: left = []
@@ -1473,21 +1474,26 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
             c2.coins -= ctx0.trick_cost * len(used)
         c2.p_off -= sum(livers)
         have = playable(c2, left, pc, pm, coins - ctx0.trick_cost * len(used))
+        # only the best score of each board is needed: finishers' best_box path scores the lines without building them
+        if 3 in have:
+            cool = _cooled(c2, have[3])
+            remaining = playable(cool, left, cool.P['cur'], cool.P['max'], coins - ctx0.trick_cost * len(used))
+        if 4 in have:
+            k = blessing_mult(max(have[4]))
+            have4 = {a: b for a, b in have.items() if a != 4}
         tot = 0.0
         for w, vals in boards:
             G = [dict(alc=v, abv=glass_abv(v), pos=i, drink_id=0, placed_by=None,
                       ignore_glass_effects=v < 0) for i, v in enumerate(vals)]
-            ls = finishers(c2, G, have, [], [])
+            box = [None]
+            finishers(c2, G, have, (), [], best_box=box)
             if 3 in have:
-                cool = _cooled(c2, have[3])
-                remaining = playable(cool, left, cool.P['cur'], cool.P['max'], coins - ctx0.trick_cost * len(used))
-                ls += finishers(cool, G, remaining, ['Cool Off'], [3])
+                finishers(cool, G, remaining, (), [3], best_box=box)
             if 4 in have:
-                k = blessing_mult(max(have[4]))
                 for i in range(3):
                     G2 = [dict(g, abv=glass_abv(g['abv'] * k)) if j == i else g for j, g in enumerate(G)]
-                    ls += finishers(c2, G2, {a: b for a, b in have.items() if a != 4}, ['Blessing'], [4])
-            tot += w * max(l.score for l in ls)
+                    finishers(c2, G2, have4, (), [4], best_box=box)
+            tot += w * box[0][0]
         return tot
     return cont
 
