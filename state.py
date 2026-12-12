@@ -273,6 +273,13 @@ class State:
         s['deck_all'] = [(p.i32(d + O('BCS_DrinkDataAsset', 'DrinkID')), p.i32(d + O('BCS_DrinkDataAsset', 'Alcohol')))
                          for d in deck[:12]]
         if s['placing'] and len(deck) == 3:
+            # Keep Change and its draw inputs together. The slower progress read
+            # can still describe the previous shelf, even for an identical roll.
+            s['shelf_reroll'] = self.reroll()
+            if self._valid(self.souls, 'BCS_SoulSubsystem'):
+                totals = self.r.value_of(self.souls, 'BCS_SoulSubsystem', 'ActiveRoundTotals', depth=1) or {}
+                if 'SpecialDrinkRateMultipliers' in totals:
+                    s['drink_draw']['SpecialDrinkRateBoosts'] = list(totals['SpecialDrinkRateMultipliers'].items())
             for d in deck:
                 D = lambda k: d + O('BCS_DrinkDataAsset', k)
                 s['deck'].append(dict(drink_id=p.i32(D('DrinkID')), alc=p.i32(D('Alcohol')),

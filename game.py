@@ -244,10 +244,11 @@ class Game:
         art = self.prog.get('ActiveRoundTotals') or {}
         if art.get('CoinGainedMultiplier') and art['CoinGainedMultiplier'] > 1 and not s.get('coin_gain_mult'):
             self.s['coin_gain_mult'] = art['CoinGainedMultiplier']
-        if art.get('SpecialDrinkRateBoosts'):
+        boosts = planner.round_drink_boosts(art)
+        if boosts:
             dd = dict(self.s.get('drink_draw') or {})
             if 'SpecialDrinkRateBoosts' not in dd:
-                dd['SpecialDrinkRateBoosts'] = list(art['SpecialDrinkRateBoosts'])
+                dd['SpecialDrinkRateBoosts'] = boosts
                 self.s['drink_draw'] = dd
                 self.boards = None
         self.s['hard'] = modes.is_hard(self.prog, s)

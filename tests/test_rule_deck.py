@@ -109,6 +109,60 @@ class Offers(unittest.TestCase):
 
 
 class Deck(unittest.TestCase):
+    # 90 base vs 50 special. The native percent test accepts 21,065 of 32,768 rolls.
+    plain = 21065 / 32768
+
+    def test_pattern_and_repeated_slots(self):
+        k = dict(drinks=DRINKS)
+        p = dict(UnlockedDrinks=['DA_Drink_0010', 'DA_Drink_0020', 'DA_Drink_0090'])
+        mix = [0.0] * 4
+        repeated = 0.0
+        for prob, board in planner.board_odds(position(), p, k):
+            ids = [g['drink_id'] for g in board]
+            mix[3 - ids.count(10)] += prob
+            if ids.count(90) == 3: repeated += prob
+        self.assertEqual(mix, [n / 32768 for n in (1638, 14746, 14745, 1639)])
+        self.assertAlmostEqual(repeated, mix[3] * (1 - self.plain)**3)
+
+    def test_empty_pattern_table_rolls_each_class_independently(self):
+        k = dict(drinks=DRINKS, main_rule={'rule': dict(DrinkDeckPatterns=[])})
+        odds = planner.board_odds(position(), {}, k)
+        mix = {sum(g['alc'] >= 4 for g in board): p for p, board in odds}
+        self.assertEqual(mix, {0: 1/8, 1: 3/8, 2: 3/8, 3: 1/8})
+
+    def test_shelf_change_cost_overrides_stale_progress(self):
+        s = dict(position(), coins=10, shelf_reroll={'cost': 40, 'count': 3})
+        self.assertIsNone(planner.change_advice(s, {'Reroll': {'cost': 0}}, True))
+
+    def test_live_round_map_matches_simulated_boost_and_separates_cache(self):
+        k = dict(drinks=dict(DRINKS, extra=dict(DrinkID=110, Alcohol=5, bIsSpecial=True)))
+        p = dict(UnlockedDrinks=['DA_Drink_0010', 'DA_Drink_0020', 'DA_Drink_0090', 'DA_Drink_0110'],
+                 AcquiredSoulCounts={'SOULS_COMMON_GLUTTONY05': 1})
+        live = dict(p, ActiveRoundTotals={'SpecialDrinkRateMultipliers': {'110': 2.0}})
+        simulated = dict(p, ActiveRoundTotals={'SpecialDrinkRateBoosts': [
+            dict(Drink='DA_Drink_0110', RateMultiplier=2.0)]})
+        s = position()
+        boosted = planner.board_odds(s, live, k)
+        plain = planner.board_odds(s, p, k)
+        self.assertEqual(boosted, planner.board_odds(s, simulated, k))
+        current = dict(s, drink_draw={'SpecialDrinkRateBoosts': [('110', 2.0)]})
+        self.assertEqual(boosted, planner.board_odds(current, live, k))
+        current['drink_draw']['SpecialDrinkRateBoosts'] = []
+        self.assertEqual(plain, planner.board_odds(current, live, k))
+
+        def count(boards):
+            return sum(q * sum(g['drink_id'] == 110 for g in b) for q, b in boards)
+        self.assertGreater(count(boosted), count(plain))
+        self.assertAlmostEqual(count(boosted), 1.5 * 100 / 230, delta=.0001)
+        with patch.object(game, '_k', return_value=k):
+            for prog, expected in ((p, plain), (live, boosted), (p, plain)):
+                g = game.Game(s, prog)
+                self.assertEqual(g._ensure_boards(), expected)
+                g.s = apply(g.s, 'Armageddon')
+                self.assertEqual(g._ensure_boards(), planner.board_odds(g.s, prog, k))
+                g.s = sim.expired(g.s)
+                self.assertEqual(g._ensure_boards(), expected)
+
     def test_following_drink_clamped_after_glass_multiplier(self):
         s = snap((1, 150), (72, 200), [72, 72, 72])
         for g in s['glasses']: g.update(drink_id=120, mult=2)
@@ -123,7 +177,7 @@ class Deck(unittest.TestCase):
 
     def test_sudden_death_pools_both_classes_but_keeps_special_weights(self):
         for strong in (False, True):
-            self.assertEqual(self.odds('SuddenDeath', strong), {20: 45/140, 40: 45/140, 90: 50/140})
+            self.assertEqual(self.odds('SuddenDeath', strong), {20: self.plain/2, 40: self.plain/2, 90: 1-self.plain})
 
     def test_armageddon_converts_even_specials(self):
         self.assertEqual(self.odds('Armageddon', False), {30: 1})
@@ -133,16 +187,17 @@ class Deck(unittest.TestCase):
     def test_astaquila_halves_and_only_converts_plain_strong(self):
         s = apply(position(), 'Astakila')
         self.assertEqual(s['fam']['cur'], 20)
-        self.assertEqual(self.odds('Astakila', True), {120: 90/140, 90: 50/140})
+        self.assertEqual(self.odds('Astakila', True), {120: self.plain, 90: 1-self.plain})
         boards = planner.board_odds(s, {}, dict(drinks=DRINKS))
         self.assertEqual({g['alc'] for _, b in boards for g in b}, {1, 20})
         self.assertEqual(sim.expired(s)['fam']['cur'], 20)
 
     def test_first_level_transform_order(self):
-        self.assertAlmostEqual(self.odds('HellSpiritus', True)[40], .2)
-        self.assertEqual(self.odds('HellSpiritus', False), {40: 90/140, 50: 50/140})
-        self.assertAlmostEqual(self.odds('Chaser', True)[30], .3)
-        self.assertAlmostEqual(self.odds('Chaser', False)[30], 45/140 + .3 * 95/140)
+        self.assertEqual(self.odds('HellSpiritus', True)[40], 6554/32768)
+        self.assertEqual(self.odds('HellSpiritus', False), {40: self.plain, 50: 1-self.plain})
+        rate = 9831/32768
+        self.assertEqual(self.odds('Chaser', True)[30], rate)
+        self.assertEqual(self.odds('Chaser', False)[30], self.plain/2 + rate * (1-self.plain/2))
 
     def test_cached_matches_fresh_after_each_change(self):
         with patch.object(game, '_k', return_value=dict(drinks=DRINKS)):

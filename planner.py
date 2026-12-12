@@ -2,7 +2,9 @@
 change the rule Femme offers. Rule severities are estimates (marked est.); costs and the rule pool come from
 the game data (knowledge.json) and the live state."""
 
-import math
+import bisect, math
+from ctypes import c_float
+from functools import lru_cache
 import advisor, knowledge, modes
 
 ABILITY_NAMES = {'MultiplyGlassAlcohol': 'Double/Triple', 'FamDrinkReducesAlcohol': "Demon's Decree",
@@ -175,6 +177,64 @@ def gain_multiplier(s):
     return (s.get('coin_gain_mult') or 1) * mult
 
 
+def round_drink_boosts(totals):
+    """The live round has an ID -> float map. Simulated soul purchases add asset rows."""
+    # GetSpecialDrinkRateMultiplier (4e2e190) reads ActiveRoundTotals + 0x18.
+    # Reflection stringifies integer map keys. AcquiredSoulCounts outlives the bonus.
+    rates = totals.get('SpecialDrinkRateMultipliers') or {}
+    return [(int(i), rate) for i, rate in rates.items() if str(i).isdigit()] + list(
+        totals.get('SpecialDrinkRateBoosts') or ())
+
+
+_ROLLS = range(32768)
+
+
+def _float(x):
+    return c_float(x).value
+
+
+@lru_cache(maxsize=128)
+def _range_cdf(stop, size):
+    """P(RandHelper(size) < stop). The last 15-bit roll is capped at size - 1."""
+    if stop >= size: return 1.0
+    scale = _float(1 / 32767)
+    return bisect.bisect_left(_ROLLS, stop, key=lambda r: _float(_float(r * size) * scale)) / len(_ROLLS)
+
+
+@lru_cache(maxsize=128)
+def _percent_cdf(stop):
+    scale = _float(100 / 32767)
+    return bisect.bisect_left(_ROLLS, stop, key=lambda r: _float(r * scale)) / len(_ROLLS)
+
+
+@lru_cache(maxsize=128)
+def _pool_odds(base_weight, weights):
+    """PickDrink rolls for base first, then rolls again among specials (4df3d30)."""
+    if not weights: return 1.0, ()
+    total = base_weight + sum(weights)
+    inv = _float(1 / total) if total else 0
+    base = _percent_cdf(_float(100 * base_weight * inv)) if base_weight else 0.0
+    normalized = [_float(100 * w * inv) for w in weights]
+    mass = 0.0
+    for w in normalized: mass = _float(mass + w)
+    if not mass:
+        cuts = [_range_cdf(i, len(weights)) for i in range(len(weights) + 1)]
+    else:
+        scale = _float(1 / 32767)
+        last = max(i for i, w in enumerate(normalized) if w)
+
+        def pick(r):
+            left = _float(_float(r * scale) * mass)
+            for i, w in enumerate(normalized):
+                if left < w: return i
+                left = _float(left - w)
+            return last
+
+        # Find bucket boundaries without enumerating every roll for every pool.
+        cuts = [bisect.bisect_left(_ROLLS, i, key=pick) / len(_ROLLS) for i in range(len(weights) + 1)]
+    return base, tuple((1 - base) * (b - a) for a, b in zip(cuts, cuts[1:]))
+
+
 def slot_odds(k, unlocked_ids, strong, special_mult=1.0, modifier=None):
     """{drink id: probability} for one shelf glass of a strength class - the game's SetupDrinkDeck / PickDrink
     (read from its code): plain drinks weigh max(100 - 10 x specials, 60) together, each house special 50,
@@ -182,15 +242,17 @@ def slot_odds(k, unlocked_ids, strong, special_mult=1.0, modifier=None):
     mr = next((v for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), {})
     drinks = {d['DrinkID']: d for d in (k.get('drinks') or {}).values() if 'DrinkID' in d}
     modifier = modifier or {}
-    temporary = {int(x.split(' ')[0].split('_')[-1]) for x in modifier.get('TemporarilyDrawableDrinks') or []
-                 if isinstance(x, str) and x.split(' ')[0].split('_')[-1].isdigit()}
+    temporary = [int(x.split(' ')[0].split('_')[-1]) for x in modifier.get('TemporarilyDrawableDrinks') or []
+                 if isinstance(x, str) and x.split(' ')[0].split('_')[-1].isdigit()]
     allowed = modifier.get('AllowedAlcohols')
-    cls = [i for i in sorted(set(unlocked_ids) | temporary)
+    # InitDrinkDeckOption appends in unlock order. Weighted roll boundaries
+    # can differ by one ticket between otherwise identical specials.
+    cls = [i for i in dict.fromkeys([*unlocked_ids, *temporary])
            if i in drinks and drinks[i].get('bIsEnabled', True)
            and (i in temporary or not drinks[i].get('bDrawOnlyByTransform'))
            and (drinks[i]['Alcohol'] in allowed if allowed else (drinks[i]['Alcohol'] >= 4) == strong)]
     base = [i for i in cls if not drinks[i].get('bIsSpecial')]
-    spec = sorted({i for i in cls if drinks[i].get('bIsSpecial')})
+    spec = [i for i in cls if drinks[i].get('bIsSpecial')]
     per, lo = mr.get('SpecialDrinkRatePerKind', 10), mr.get('BaseDrinkMinRate', 60)
     if modifier.get('bIgnoreBaseDrinkMinRate'): lo = 0
     B = min(max(100 - len(spec) * per, lo), 100) if base else 0
@@ -204,14 +266,11 @@ def slot_odds(k, unlocked_ids, strong, special_mult=1.0, modifier=None):
             boosts[int(b[0])] = boosts.get(int(b[0]), 1.0) * float(b[1])
     w = {i: (mr.get('StrongSpecialDrinkWeight', 50) if drinks[i]['Alcohol'] >= 4 else mr.get('WeakSpecialDrinkWeight', 50)) * special_mult * boosts.get(i, 1.0)
          for i in spec}
-    tot = B + sum(w.values())
-    if not tot:
-        if spec: return {i: 1 / len(spec) for i in spec}
-        return {20 if strong else 10: 1.0}
-    out = {}
-    for i in base: out[i] = out.get(i, 0) + B / tot / len(base)
-    for i, x in w.items():
-        if x > 0: out[i] = x / tot
+    if not cls: return {20 if strong else 10: 1.0}
+    plain, special = _pool_odds(B, tuple(max(0, v) for v in w.values()))
+    out = {i: plain * (_range_cdf(j + 1, len(base)) - _range_cdf(j, len(base)))
+           for j, i in enumerate(base) if plain}
+    out.update((i, q) for i, q in zip(spec, special) if q)
     res = {}
     for i, pr in out.items():
         left = 1.0
@@ -227,7 +286,8 @@ def slot_odds(k, unlocked_ids, strong, special_mult=1.0, modifier=None):
             if tgt == i or tgt not in drinks or not drinks[tgt].get('bIsEnabled', True): continue
             if allowed and drinks[tgt]['Alcohol'] not in allowed: continue
             if t.get('bRequireTargetUnlocked') and tgt not in unlocked_ids: continue
-            q = min(1, max(0, t.get('Rate', 0) / 100))
+            rate = t.get('Rate', 0)
+            q = 1.0 if rate >= 100 else _percent_cdf(rate)
             if q: res[tgt] = res.get(tgt, 0) + pr * left * q
             left *= 1 - q
         if left: res[i] = res.get(i, 0) + pr * left
@@ -242,20 +302,31 @@ def board_odds(s, prog, k, abv_mult=1):
     unl = [int(x.split('_')[-1]) for x in (prog.get('UnlockedDrinks') or []) if x.split('_')[-1].isdigit()] or [10, 20]
     import sim
     modifier = sim.drink_modifier(s)
-    boosts = (prog.get('ActiveRoundTotals') or {}).get('SpecialDrinkRateBoosts')
+    boosts = round_drink_boosts(prog.get('ActiveRoundTotals') or {})
     if boosts and 'SpecialDrinkRateBoosts' not in modifier:
         modifier = dict(modifier, SpecialDrinkRateBoosts=boosts)
     mult = modifier.get('SpecialDrinkRateMultiplier', 1.0)
     mult *= modes.hard_modifiers(prog, s, k).get('SpecialDrinkRateMultiplier', 1.0)
     S, W = slot_odds(k, unl, True, mult, modifier), slot_odds(k, unl, False, mult, modifier)
-    pats = next((v['DrinkDeckPatterns'] for v in (k.get('main_rule') or {}).values() if v.get('DrinkDeckPatterns')), None)         or [{'StrongDrinkCount': 1, 'WeakDrinkCount': 2, 'Weight': 45}, {'StrongDrinkCount': 2, 'WeakDrinkCount': 1, 'Weight': 45},
-            {'StrongDrinkCount': 0, 'WeakDrinkCount': 3, 'Weight': 5}, {'StrongDrinkCount': 3, 'WeakDrinkCount': 0, 'Weight': 5}]
+    pats = next((v['DrinkDeckPatterns'] for v in (k.get('main_rule') or {}).values()
+                 if 'DrinkDeckPatterns' in v), None)
+    if pats is None:
+        pats = [dict(StrongDrinkCount=i, WeakDrinkCount=3-i, Weight=w)
+                for i, w in ((1, 45), (2, 45), (0, 5), (3, 5))]
+    # SetupDrinkDeck (4df7905) picks one pattern, then redraws from the full
+    # pool for each slot. A Change clears the entire previous shelf.
+    pats = [p for p in pats if p['Weight'] > 0 and p['StrongDrinkCount'] + p['WeakDrinkCount'] > 0]
+    if not pats:  # no valid configured pattern, three independent fair rolls
+        pats = [dict(StrongDrinkCount=i, WeakDrinkCount=3-i, Weight=w) for i, w in enumerate((1, 3, 3, 1))]
     tw = sum(p['Weight'] for p in pats)
     acc = {}
+    cumulative = 0
     for p in pats:
+        prob = _range_cdf(cumulative + p['Weight'], tw) - _range_cdf(cumulative, tw)
+        cumulative += p['Weight']
         slots = [list(S.items())] * p['StrongDrinkCount'] + [list(W.items())] * p['WeakDrinkCount']
         for combo in itertools.product(*slots):
-            pr = p['Weight'] / tw
+            pr = prob
             for i, q in combo: pr *= q
             key = tuple(sorted(i for i, q in combo))
             acc[key] = acc.get(key, 0) + pr
@@ -273,6 +344,8 @@ def change_advice(s, prog, adv, k=None):
     """Lock In vs Change, judged by whole simulated showdowns: this set played as it is against a random new set
     (same random numbers), with the Change price and both sets' Challenge Bonus coins."""
     import search
+    if s.get('shelf_reroll'):
+        prog = dict(prog, Reroll=s['shelf_reroll'])
     rr = prog.get('Reroll') or {}
     cost = rr.get('cost') or 0
     coins = s.get('coins', 0)

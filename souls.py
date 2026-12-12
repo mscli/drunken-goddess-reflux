@@ -5,7 +5,7 @@ SoulSubsystem::CanAppear / BuildSearchAssignments / GetEffectiveRequiredCoin). S
 bar-drink trade-offs, and Challenge-mode round skips are measured by running whole simulated
 showdowns (game.Game / search.playout_value) with and without each choice on paired random seeds."""
 import math, random, time
-import game, knowledge, modes, routes, search
+import game, knowledge, modes, planner, routes, search
 
 DRINK_CARD = {50: 8, 60: 5, 70: 9, 80: 6, 90: 4, 100: 10, 110: 7}   # special drink id -> card it gives
 CARD_NAME = {1: 'Check', 2: 'Double-Fist', 3: 'Cool Off', 4: "Demon's Blessing", 5: 'Bell of Confusion',
@@ -325,8 +325,9 @@ def _build_start_snap(prog, lvl, wins, fam_max, target=None, bar_drink=False, k=
     req_soul = (cpt.get('RequiredAlcoholOffset') or 0) + (art.get('RequiredAlcoholOffset') or 0)
     hl = (prog_lv.get('BaseHandLimit') or 4) + (cpt.get('HandLimitBonus') or 0) + (art.get('HandLimitBonus') or 0)
     dd = {}
-    if art.get('SpecialDrinkRateBoosts'):
-        dd['SpecialDrinkRateBoosts'] = list(art['SpecialDrinkRateBoosts'])
+    boosts = planner.round_drink_boosts(art)
+    if boosts:
+        dd['SpecialDrinkRateBoosts'] = boosts
     return {
         'turn': 1,
         'phase': 0,
@@ -432,12 +433,13 @@ def _cache_key(tag, prog, extra, target, n):
         prog.get('InitialActiveTrickCount'), prog.get('InitialActiveTrickCountBonus'),
         prog.get('CurrentCoins'), prog.get('CurrentLP'), prog.get('OneNightCount'),
         modes.is_hard(prog), modes.is_challenge(prog),
-        tuple(sorted((prog.get('UnlockedDrinks') or []))),
+        tuple(prog.get('UnlockedDrinks') or ()),
         tuple(sorted((str(k_), v) for k_, v in (prog.get('SkillItemRanks') or {}).items())),
         tuple(sorted((prog.get('OwnedKeyItemIDs') or []))),
         tuple(sorted((prog.get('PendingNextRoundSoulIDs') or []))),
         tuple(sorted((k_, v) for k_, v in cpt.items() if isinstance(v, (int, float)))),
         tuple(sorted((k_, v) for k_, v in art.items() if isinstance(v, (int, float)))),
+        repr(planner.round_drink_boosts(art)),
         tuple(sorted((prog.get('AcquiredSoulCounts') or {}).items())),
     )
 
