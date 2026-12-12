@@ -17,7 +17,7 @@ import copy, itertools, math, random, re, time
 import advisor, game, mcts, search
 
 DEPTH = 2            # turns enumerated in full (this one included)
-BUDGET = 2.3         # seconds for the whole solve (search.BUDGET minus the solver's own enumeration)
+BUDGET = 2.2         # seconds for the whole solve (search.BUDGET minus the solver's own enumeration)
 BUILD_SHARE = 0.6    # part of the budget for building the tree; the rest goes to playouts on open leaves
 LINES_PER_SET = 6    # at later turns only the solver's top lines of a set are candidates
 Z = 2.0              # half-width of a leaf's interval in standard errors
@@ -194,30 +194,33 @@ class Solver:
                     leaf = self.leaves.get(key) or self.leaves.setdefault(key, Leaf(s, perm_lost, cool_off_used, f, key))
                     terms.append((o[0] * share, leaf))
                 continue
-            # the branch structure from the probe: random() calls are the outcome pick, Breakthrough's bonus Check
-            # (if the line has one) and the rule pick (if her gauge filled and she has an offer); choices() calls
-            # are the base draws, all with the weights of the hand before the draw phase
-            draws = [c[2] for c in probe.calls if c[0] == 'choices']
-            n_rand = sum(1 for c in probe.calls if c[0] == 'random')
+            # the branch structure from the probe: random() calls are the outcome pick, Breakthrough's bonus Check (if
+            # the line has one) and her pair roll; choices() calls are the base draws (all with the weights of the hand
+            # before the draw phase) and, if her gauge filled, the pick among her offers
+            picks = [c for c in probe.calls if c[0] == 'choices']
+            draws = [c[2] for c in picks if c[1] == (1, 2, 3)]
             has_bonus = bool(forced.bonus_chance)
-            has_rule = n_rand - 1 - has_bonus >= 1
+            has_rule = len(picks) > len(draws)   # the rule pick is a weighted choice among her offers
             bonus = [(forced.bonus_chance, 0.0), (1 - forced.bonus_chance, 1.0)] if has_bonus else [(1.0, None)]
             draw_opts = [(1.0, [])]
             for w in draws:
                 tw = sum(w)
                 draw_opts = [(p * wi / tw, idx + [j]) for p, idx in draw_opts for j, wi in enumerate(w) if wi > 0]
-            rule_opts = [(1.0, None)]
+            rule_opts = [(1.0, [])]   # (probability, script): the pair roll if pairs exist, then the pick's index
             if has_rule:   # her offer is drawn after the drinks, from her intoxication then
                 tmp = self.game(dict(s, fam=dict(s['fam'], cur=o[3])), ScriptRng(), perm_lost, cool_off_used)
-                rule_opts, acc = [], 0.0
-                for p, ab in tmp.rule_offers():
-                    rule_opts.append((p, acc + p / 2)); acc += p
+                combos, pool, cc = tmp.rule_sources()
+                rule_opts = []
+                for src, share, roll in ((combos, cc if combos else 0.0, [0.0]), (pool, 1 - cc if combos else 1.0, [1.0] if combos else [])):
+                    tw = sum(w for a, w in src)
+                    if share <= 0 or tw <= 0: continue
+                    rule_opts += [(share * w / tw, roll + [n]) for n, (a, w) in enumerate(src)]
             for pb, b in bonus:
                 for pd, idx in draw_opts:
                     for pr, r in rule_opts:
                         p = o[0] * pb * pd * pr
                         if p <= MIN_MASS: continue
-                        script = [0.0] + ([b] if b is not None else []) + idx + ([r] if r is not None else [])
+                        script = [0.0] + ([b] if b is not None else []) + idx + r
                         g2 = self.game(s, ScriptRng(script), perm_lost, cool_off_used)
                         self.n_apply += 1
                         r2 = g2.apply(forced)
@@ -409,7 +412,9 @@ class Solver:
         self.share = 1 - self.leaf_mass(lead[1], {}, memo)
         if self.share < MIN_SHARE: raise Timeout()
         # playouts only while the best line is not settled, on the leaf with the most open mass
-        while time.time() < self.deadline:
+        last = 0.0
+        while time.time() + last < self.deadline:
+            t_iter = time.time()
             memo = {}
             vals = [(l, terms) + self.terms_value(terms, memo) for l, terms in root]
             best = max(vals, key=lambda v: v[2] + v[3])
@@ -421,7 +426,10 @@ class Solver:
             width = lambda k: (lambda lo, hi: hi - lo)(*self.leaves[k].interval())
             k = max(need, key=lambda k: need[k] * width(k))
             if need[k] * width(k) < EPS: break
-            for _ in range(PLAYOUT_BATCH): self.playout(self.leaves[k])
+            for _ in range(PLAYOUT_BATCH):
+                if time.time() > self.deadline: break
+                self.playout(self.leaves[k])
+            last = time.time() - t_iter
         memo, out = {}, []
         for l, terms in root:
             lo, hi, w = self.terms_value(terms, memo)

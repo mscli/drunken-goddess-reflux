@@ -60,7 +60,8 @@ def steps(eid, prog, cool_off_used=0):
                 (False, 'Lose a showdown by Overkill (your intoxication 10+ past your max)'),
                 (False, 'Walk back through the restroom door (50% chance the first time, 5% after)')]
     if eid == 6:
-        return [(cool_off_used >= 3, f'Use Cool Off three times in one showdown (used {cool_off_used})')]
+        return [(cool_off_used >= 3, f'Use Cool Off three times in one showdown (used {cool_off_used})'),
+                (False, 'Not always enough on its own: the exact trigger is still being traced')]
     if eid == 7:
         return [(False, 'Look at all three panels of the triptych: the room painting, the restroom painting, the bar painting')]
     if eid == 8:
@@ -109,7 +110,9 @@ def warnings(prog, target=None, cool_off_used=0):
     """traps that would end the run in an ending you did not pick"""
     p = _p(prog or {})
     out = []
-    if target != 6 and cool_off_used >= 2: out.append('! a 3rd Cool Off this showdown ends the run')
+    # not unconditional: a logged showdown used three Cool Offs with no ending; the game's check
+    # (IsTrickOveruseSelfDestructPending) involves your showdown max reaching 0 - not fully traced yet
+    if target != 6 and cool_off_used >= 2: out.append('! careful with a 3rd Cool Off this showdown: it can end the run')
     if target != 4 and p['cursed'] == 2: out.append('! a 3rd Cursed Soul turns the door choice into a bad end')
     if target != 1 and (prog or {}).get('CurrentLP') == 0: out.append('! no lives left: losing this showdown ends the run')
     return out

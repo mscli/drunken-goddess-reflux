@@ -14,12 +14,13 @@ played ~6 moves x 40 playouts each, so close moves were ranked by noise).
   rises with the number of lines compared (the best of 30 noisy lines looks good by chance)."""
 import math, random, time
 from statistics import NormalDist
-import advisor, game, search
+import advisor, game, search, playouts
 
 Z_DROP = 2.5      # standard errors below the best before a line is dropped
 Z_CLOSE = 1.5     # one rival within this many standard errors is a tie, and the solver's ranking breaks it
 EPS = 0.01        # stop once every line left is surely within this of the best (showdown-win units)
 MIN_N = 2         # samples every open state of a line needs before the line can be chosen
+PRUNE_N = 32      # early lucky streaks should not eliminate a move permanently
 PRIOR_N, PRIOR_VAR = 2, 0.25   # 2 pseudo-samples of a coin-flip variance: few samples can't look certain
 
 
@@ -98,22 +99,26 @@ def se_diff(x, y):
     return math.sqrt(var / m)
 
 
-def best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0=6, z_drop=Z_DROP, z_close=Z_CLOSE,
-              eps=EPS, a=None):
-    """same shape as search.best_move: (advise() result with 'best' set, [(line, win rate, value)])"""
-    t0 = time.time()
+def best_move(s, prog, *args, **kw):
+    """same shape as search.best_move: (advise() result with 'best' set, [(line, win rate, value)]). Local playouts
+    and the workers both read the progress this search was given (soul offsets, goal, endings seen)"""
+    old, advisor.PROGRESS = advisor.PROGRESS, prog
+    try:
+        return _best_move(s, prog, *args, **kw)
+    finally:
+        advisor.PROGRESS = old
+
+
+def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0=6, z_drop=Z_DROP, z_close=Z_CLOSE,
+               eps=EPS, a=None, stratify=True, workers=None):
+    t0 = time.perf_counter()
+    deadline = t0 + budget - min(0.06, budget * 0.1)
     s = dict(s, goal=advisor.default_goal(s))
     a = a or advisor._advise(dict(s), cool_off_used=cool_off_used, depth=2)
     if not a: return None, []
-    boards = search.boards_for(s, prog)
     hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
     hl += ((prog or {}).get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0
-    base = dict(s, hand_limit_total=hl, cool_off_used=cool_off_used)
-
-    def new_game(i):
-        g = game.Game(base, prog, rng=random.Random(seed * 100003 + i), boards=boards)
-        g.cool_off_used = cool_off_used
-        return g
+    base = dict(s, hand_limit_total=hl, cool_off_used=cool_off_used, req_soul=a['ctx'].req_soul)
 
     # one arm per distinct move, in the solver's order (keeps its favourite wording)
     arms, by_sig, nodes = [], {}, {}
@@ -126,13 +131,18 @@ def best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0
             if o[0] <= 0: continue
             f = _forced(l, o, i)
             if o[4] or o[5]:   # won or lost this turn: no playout needed
-                g = new_game(0)
+                g = game.Game(base, prog, rng=random.Random(seed * 100003))
                 r = g.apply(f)
                 arm.term += o[0] * search.playout_value(g, r); arm.term_win += o[0] * (r == 'win')
                 continue
             key = (tuple(o[1:4]), f.fam_counts, _state(f))
             nd = nodes.get(key) or nodes.setdefault(key, Node(f, len(arms)))
             arm.nodes.append((o[0], nd))
+        # Several picks can lead to the same continuation. Allocate samples
+        # by its total probability, not the largest individual pick.
+        masses = {}
+        for p, nd in arm.nodes: masses[nd] = masses.get(nd, 0) + p
+        arm.nodes = [(p, nd) for nd, p in masses.items()]
     # near your max the best Cool Off line is always in the first round, as in search.flat_move: its permanent max
     # price ranks it low, yet it can be the only line that survives
     P = s['player']
@@ -143,10 +153,7 @@ def best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0
             arms.insert(at, arms.pop(cool))
             for p, nd in arms[at].nodes: nd.rank = min(nd.rank, at + 1)
 
-    def sample(nd):
-        g = new_game(len(nd.vals))
-        r = g.apply(nd.line) or g.play()
-        nd.vals.append(search.playout_value(g, r)); nd.wins += r == 'win'
+    runner = playouts.Runner(base, prog, seed, stratify, workers if nodes else 1, deadline)
 
     # lines join in the solver's order, the open set doubling each round: when playouts are slow the time goes to
     # the solver's top lines instead of a thin spread over all of them
@@ -163,37 +170,39 @@ def best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0
                 if need.get(id(nd), (0,))[0] < k: need[id(nd)] = (k, nd)
         todo = sorted(need.values(), key=lambda x: x[1].rank)
         # sample index first, the solver's favourite lines first: if time runs out, the top lines are complete
-        for i in range(n):
-            for k, nd in todo:
-                if len(nd.vals) <= i < k:
-                    sample(nd); played += 1
-                    if time.time() - t0 > budget: out_of_time = True; break
-            if out_of_time: break
+        jobs = ((nd, i) for i in range(n) for k, nd in todo if len(nd.vals) <= i < k)
+        for nd, (value, wins, count) in runner.run(jobs):
+            nd.vals.append(value)
+            nd.wins += wins
+            played += count
+        out_of_time = time.perf_counter() >= deadline
         ready = [x for x in active if x.ready()]
         if not ready: break
         lead = max(ready, key=Arm.mean)
         m = lead.mean()
-        dropped |= {id(x) for x in active if x is not lead and x.ready() and m - x.mean() > z_d * se_diff(lead, x)}
+        if n >= PRUNE_N and not out_of_time:
+            dropped |= {id(x) for x in ready if x is not lead and m - x.mean() > z_d * se_diff(lead, x)}
         rivals = [x for x in active if x is not lead and id(x) not in dropped]
         if out_of_time or n >= n_max: break
         if k_open >= len(arms):
             if not rivals and n >= 16: break
-            if all(x.ready() and x.mean() - m + z_drop * se_diff(lead, x) <= eps for x in rivals): break
-        n, k_open = n * 2, k_open * 2
+            if (n >= PRUNE_N or not nodes) and all(
+                    x.ready() and x.mean() - m + z_drop * se_diff(lead, x) <= eps for x in rivals): break
+        n, k_open = min(n_max, n * 2), k_open * 2
     # the noise rule: the playouts overrule the solver's ranking only beyond their noise. Among the lines within
     # z standard errors of the best, the solver's favourite stands; z rises with the number of lines compared
     ready = sorted((x for x in arms if x.ready()), key=lambda x: -x.line.score) or arms[:1]
-    lead = max(ready, key=Arm.mean)
-    m, z = lead.mean(), z_many(z_close, len(ready) - 1)
     judged = [x.line for x in ready]
-    ready = [x for x in ready if id(x) not in dropped] or [lead]   # beaten beyond the noise already
+    ready = [x for x in ready if id(x) not in dropped] or ready
+    lead = max(ready, key=Arm.mean)
+    m, z = lead.mean(), z_many(z_close, len(judged) - 1)
     lead = next(x for x in ready if m - x.mean() <= z * se_diff(lead, x))
     res = sorted(((x.line, x.win_rate(), x.mean()) for x in arms), key=lambda r: -r[2])
     w = lead.win_rate()
     notes = [x for x in a['notes'] if 'chance this finishes' not in x]
     notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (' (counting only Kiss wins)' if s.get('goal') == 'kiss' else ''))
     stats = dict(playouts=played, rounds=n, arms=len(arms), states=len(nodes), open=min(k_open, len(arms)),
-                 left=len(arms) - len(dropped), secs=time.time() - t0,
+                 left=len(arms) - len(dropped), secs=time.perf_counter() - t0, workers=runner.count,
                  se={id(x.line): math.sqrt(x.var()) for x in arms},   # standard error of each line's value
                  judged=judged)   # the lines with enough playouts to be chosen
     return dict(a, best=lead.line, playouts=res, notes=notes, search=stats), res
