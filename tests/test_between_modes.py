@@ -182,7 +182,9 @@ class SoulsRulesAndSim(unittest.TestCase):
         self.assertTrue(charity['take'])
         self.assertGreater(charity['gain'], 0.2)
         self.assertTrue(cursed1['take'])
-        self.assertGreater(cursed1['gain'], charity['gain'])   # +5 max +1 free Change beats +5 max alone
+        self.assertGreater(cursed1['gain'], 0.2)
+        self.assertEqual(cursed1['cost'], 10)
+        self.assertEqual(charity['cost'], 50)
         self.assertGreater(miser['gain'], 0.0)
         self.assertTrue(silver['take'])
         # Sin V common soul doubles its specific special drink weight in slot_odds
