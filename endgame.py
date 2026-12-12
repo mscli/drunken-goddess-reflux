@@ -328,9 +328,10 @@ class Solver:
         # decides the card a drunk house special gives: its leaves spread over the six shuffles
         sets, children = [], []
         place = lambda bb, perm: [dict(bb[j], loc=(x, 0, 0), pos=i) for i, (j, x) in enumerate(zip(perm, (-26, 0, 26)))]
+        ps = g.policy_state()   # the lines are scored as the simulated player scores them (the forecast's policy view)
         for p_set, b, members in self.set_groups(st):
             t1 = time.time()
-            a = advisor._advise(dict(s, glasses=place(b, (0, 1, 2)), cool_off_used=co), co, depth=1)
+            a = advisor._advise(dict(ps, glasses=place(b, (0, 1, 2)), cool_off_used=co), co, depth=1)
             self.n_advise += 1; self.advise_secs += time.time() - t1
             cands = ([a['best']] if self.policy_mode else a['all'][:self.lines_cap]) if a else []
             variants = ([(share / 6, place(m, perm)) for share, m in members for perm in itertools.permutations(range(3))]
@@ -353,7 +354,8 @@ class Solver:
         n_arr = 1   # arrangements don't matter (uniform pick)
         if not self.n_advise:   # calibrate the solver's cost on one set of this position
             t1 = time.time()
-            advisor._advise(dict(s, glasses=self.boards(s)[0][1], cool_off_used=st.cool_off_used), st.cool_off_used, depth=1)
+            ps = self.game(s, ScriptRng(), st.perm_lost, st.cool_off_used).policy_state()
+            advisor._advise(dict(ps, glasses=self.boards(s)[0][1], cool_off_used=st.cool_off_used), st.cool_off_used, depth=1)
             self.n_advise += 1; self.advise_secs += time.time() - t1
         branches = 1 + (members * 4 if st.depth > 1 else 0)   # probes, plus the enumerated branches per member set
         per_set = self.advise_secs / self.n_advise + lines * 5 * APPLY_SECS * branches

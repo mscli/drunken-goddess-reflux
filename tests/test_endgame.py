@@ -106,6 +106,20 @@ class Endgame(unittest.TestCase):
             self.assertLessEqual(len(st.s['hand']), 7)
             self.assertNotIn(4, [h['id'] for h in st.s['hand']])   # the Blessing (needs 10) is the dead card
 
+    def test_terminal_values_use_the_run_model(self):
+        # with a run state the exact value of a sure win is the run model's value of that win, as in playout_value
+        import endgame, game, search
+        prog = dict(PROG, CurrentLP=2, CurrentAlcoholMax=24)
+        s = snap((5, 24), (68, 72), [5, 1, 1], [(2, 1, 2)])
+        a, rows = endgame.best_move(s, prog, budget=5)
+        line, lo, hi = next((r[0], r[1], r[2]) for r in a['exact'] if r[0].p_win == 1.0)   # the Double-Fist that hands her the 5
+        g = game.Game(dict(s, goal=advisor.default_goal(s)), prog)
+        self.assertIsNotNone(g.s['_forecast'])
+        self.assertEqual(g.apply(line), 'win')
+        want = search.playout_value(g, 'win')
+        self.assertAlmostEqual(lo, want); self.assertAlmostEqual(hi, want)
+        self.assertNotAlmostEqual(want, 1.0)   # the model prices the win below a plain 1
+
     def test_search_uses_it_near_the_end(self):
         import search
         a, res = search.best_move(snap((5, 24), (68, 72), [5, 1, 1], [(2, 1, 2)]), PROG)
