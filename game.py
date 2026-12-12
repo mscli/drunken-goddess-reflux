@@ -11,6 +11,7 @@ import advisor, knowledge
 GAUGE_MAX = 3          # DA_MainGameRule.FamRuleGaugeMax: Femme adds a rule for one turn every third turn
 DISCARD_COINS = 20     # DA_MainGameRule.HandDiscardCoinPerCard
 MAX_TURNS = 40
+DRAW_RESTARTS = 2   # a draw restarts the showdown (played on in playouts); after this many the draw is scored as is
 CHANGE_COINS = 30   # each Change after the free ones costs 30 more (GetRerollCost)
 PAID_CHANGES = 3
 COIN_RESERVE = 300   # coins kept back for rule swaps
@@ -19,6 +20,11 @@ BAR_SAMPLES = 4
 
 def _k():
     return advisor.K or knowledge.load()
+
+
+def main_rule(key, default):
+    """a DA_MainGameRule value (MaxCoins, OverkillCoinPerAlcohol, ...) from knowledge.json"""
+    return next((v[key] for v in (_k().get('main_rule') or {}).values() if key in v), default)
 
 
 def card(cid, ranks=None):
@@ -85,6 +91,7 @@ class Game:
                         self.base_buffs.remove(b)
                         break
         self.kiss_used = bool(s.get('kiss_done') or s.get('kiss_used'))
+        self.draws_left = DRAW_RESTARTS
 
     # ---------- the board ----------
     def new_board(self):
@@ -146,7 +153,7 @@ class Game:
             s['coins'] = s.get('coins', 0) - cost
             s['glasses'] = self.new_board()
 
-        s['coins'] = min(999, s.get('coins', 0) + planner.challenge_bonus(s, s['glasses']))
+        s['coins'] = min(main_rule('MaxCoins', 999), s.get('coins', 0) + planner.challenge_bonus(s, s['glasses']))
 
     # ---------- one turn ----------
     def turn(self):
@@ -183,14 +190,14 @@ class Game:
             mult = self.level_data().get('VictoryCoinMultiplier')
             if mult is not None:
                 overflow = fc - ctx.F['max']
-                bonus = 5 * overflow if overflow >= advisor.OVERKILL_MARGIN else 0
+                bonus = main_rule('OverkillCoinPerAlcohol', 5) * overflow if overflow >= advisor.OVERKILL_MARGIN else 0
                 reward = math.floor((mult * (fc + pc) + bonus) * planner.gain_multiplier(s))
-                s['coins'] = min(999, s['coins'] + reward)
-        if won and lost: return 'draw'
+                s['coins'] = min(main_rule('MaxCoins', 999), s['coins'] + reward)
+        if won and lost: return self.draw(line)
         if won:
             self.kiss_win = self.kiss_used or 9 in line.cards   # a Kiss this showdown: the Goddess Fragment
             return 'win'
-        if lost: return 'draw' if fc >= s['fam']['max'] else 'loss'
+        if lost: return self.draw(line) if fc >= s['fam']['max'] else 'loss'
         if 9 in line.cards:
             self.kiss_used = True
             s['kiss_done'] = True
@@ -216,8 +223,8 @@ class Game:
                 if h['id'] == 9 and s.get('goal') == 'kiss' and not self.kiss_used: return 99   # the fragment needs a Kiss
                 return advisor.keep_value(ctx, h, pm)
             hand.sort(key=lambda h: -keep(h))
-            reward = math.floor(DISCARD_COINS * (len(hand) - limit) * planner.gain_multiplier(s))
-            s['coins'] = min(999, s['coins'] + reward)
+            reward = math.floor(main_rule('HandDiscardCoinPerCard', DISCARD_COINS) * (len(hand) - limit) * planner.gain_multiplier(s))
+            s['coins'] = min(main_rule('MaxCoins', 999), s['coins'] + reward)
             hand = hand[:limit]
         s['hand'] = hand
         s['player']['buffs'] = self.base_buffs + [
@@ -240,6 +247,32 @@ class Game:
                 s.update(sim.with_rules(dict(s, fam_effects=[]), ab))
                 self.rule_left = 1
         s['rule_gauge'], s['rule_overflow'] = self.gauge, self.overflow
+        return None
+
+    def draw(self, line):
+        """both bust: the game calls it a draw (BustBoth -> CS_Battle_Draw) and RestartRoundForDraw (4df5f80) starts
+        the same showdown again. From its code: both intoxications set to 0, the turn, rule gauge and active rule
+        reset, the showdown's used-card list cleared (a Pukey Kiss must be played again), seals and face-down cards
+        cleared, while the max (Femme's Blessing too), the round soul bonus and the HAND are kept (Start skips
+        ResetCurrentSkillItemsToInitial under the restart flag, 4df88ac) and no bar drink bonus applies. No draw phase
+        runs, so the cards played this turn are gone and nothing is drawn. Returns None to play on, or 'draw'."""
+        if self.draws_left <= 0: return 'draw'
+        self.draws_left -= 1
+        s = self.s
+        hand = list(s['hand'])
+        for c in line.cards:
+            for i, h in enumerate(hand):
+                if h['id'] == c: del hand[i]; break
+        if 9 in line.cards: hand = [card(1) for c in line.gain if c == 1]   # the Kiss's queued replacement Checks
+        s['hand'] = [dict(h, sealed=False, facedown=False) for h in hand if h]
+        s.update(sim.expired(s))
+        s['player'] = dict(s['player'], cur=0, glasses_drunk=0)
+        s['fam'] = dict(s['fam'], cur=0)
+        s['glasses'], s['turn'], s['kiss_done'] = [], 0, False
+        s.pop('changes_used', None)
+        self.rule_left = self.gauge = self.overflow = 0
+        s['rule_gauge'], s['rule_overflow'] = 0, 0
+        self.kiss_used = False
         return None
 
     def draw_base(self, hand):

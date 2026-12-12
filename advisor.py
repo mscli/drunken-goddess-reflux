@@ -308,9 +308,10 @@ def trip_death_chance(prog=None):
     return mr.get('TripDeathChanceAfterAchieved', 0.05) if seen else mr.get('TripDeathChance', 0.5)
 
 
-def value(ctx, outs, cards=(), gain=()):
+def value(ctx, outs, cards=(), gain=(), livers=None):
     ev = 0.0; pw = pl = 0.0
     g = ctx.goal
+    if livers is None: livers = getattr(ctx, 'livers', ())
     for prob, pc, pm, fc, won, lost in outs:
         if won:
             v = 200 + (fc - ctx.fam_needed())   # overkill margin is a small bonus (coins)
@@ -324,13 +325,57 @@ def value(ctx, outs, cards=(), gain=()):
             # busting 10+ past your max can end the run on the way out (TripDeath: 50%, 5% once seen; game data)
             if pc - pm >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
             if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
-        elif ctx.cont: v = ctx.cont(pc, pm, fc, cards, gain, getattr(ctx, 'livers', ()))
+        elif ctx.cont: v = ctx.cont(pc, pm, fc, cards, gain, livers)
         else: v = leaf(ctx, pc, pm, fc, cards)
         ev += prob * v; pw += prob * won; pl += prob * lost
     return ev, pw, pl
 
 
 # ---------- enumeration ----------
+def card_effect(cid, level, cls):
+    """the card's own effect parameters at a play level (1 = rank 0) from its SkillDataMap, or {} when not dumped"""
+    d = ((K or {}).get('cards') or {}).get(str(cid)) or {}
+    for sd in (d.get('SkillDataMap') or {}).values():
+        ranks = sd.get('RankDataMap') or {}
+        for e in (ranks.get(str(level - 1)) or {}).get('SkillEffects') or []:
+            if isinstance(e, dict) and cls in str(e.get('_class')): return e
+    return {}
+
+
+def bell_fail(level):
+    """chance Bell of Confusion fails to make Femme drink both glasses (SelectGlassTwice_Fam.RandomPercent 50/70/90/100)"""
+    pct = card_effect(5, level, 'SelectGlassTwice_Fam').get('RandomPercent')
+    return 1 - pct / 100 if pct is not None else {1: .5, 2: .3, 3: .1}.get(level, 0.0)
+
+
+def double_fist_halving(level):
+    """(chance, multiplier) of Double-Fist's ReduceAlcoholResultRandom (none / 10% / 25% / 50%, x0.5): one roll for
+    the turn, applied to each positive glass and truncated (BP_DrinkResultEffect_MultiplyAlco)"""
+    e = card_effect(2, level, 'ReduceAlcoholResultRandom')
+    if e: return e.get('RandomPercent', 0) / 100, e.get('AlcoholMultiplier', 0.5)
+    if card_effect(2, level, 'SelectGlassTwice'): return 0.0, 0.5
+    return {1: 0, 2: .1, 3: .25, 4: .5}.get(level, 0), 0.5
+
+
+def blessing_mult(level):
+    """Demon's Blessing's glass multiplier (SelectGlass_MultiplyAlcohol.Multiply x2 .. x5)"""
+    return card_effect(4, level, 'MultiplyAlcohol').get('Multiply') or 1 + level
+
+
+def bonus_checks(cid, level):
+    """(Checks for sure, chance of one more) that Breakthrough (AddDrawCard) or Pukey Kiss (ClearCards replacements)
+    puts in your hand at the draw"""
+    if cid == 9:
+        e = card_effect(9, level, 'ClearCards')
+        return (len(e['ReplacementSkillItems']) if e else level - 1), 0
+    if not card_effect(6, level, 'RemoveGlass'):
+        return max(0, level - 2), (0.5 if level == 2 else 0)
+    e = card_effect(6, level, 'AddDrawCard')
+    n, pct = len(e.get('Additional Skill Item Data Assets') or []), e.get('RandomPercent', 0)
+    if not n or pct <= 0: return 0, 0
+    return (n, 0) if pct >= 100 else (0, pct / 100)   # the partial-chance rank lists a single Check
+
+
 def special_card(drink_id):
     """the card a house special gives at the next draw (DrinkDataAsset.AdditionalSpecialSkill)"""
     d = ((K or {}).get('drinks') or {}).get(str(drink_id)) or {}
@@ -345,20 +390,18 @@ class Line:
     def __init__(self, steps, outs, take, cards, ctx, est=False, mine=(), level=1):
         self.steps, self.take, self.cards, self.est = steps, take, cards, est
         self.perm_lost = getattr(ctx, 'perm_lost', 0)
-        self.livers = getattr(ctx, 'livers', ())
+        # Doping (AddDrawCardByAlcoh, read from its Blueprint) queues one Demon's Liver of its level for every glass
+        # in the turn's drink history: two with Double-Fist, none after Breakthrough
+        self.livers = tuple(lv for lv in getattr(ctx, 'livers', ()) for _ in mine)
         self.drank = len(mine)
         self.bonus_chance = 0
         # drinking a house special puts its card in your hand at the next draw (seen in every logged turn)
         # plus one random base card per glass (0 here; Check/Double-Fist/Cool Off by the game's draw weights)
         gain = (tuple(c for c in (special_card(g.get('drink_id')) for g in mine) if c) + (0,) * len(mine)) if 9 not in cards else ()
         if 9 in cards or 6 in cards:
-            cid = cards[-1]
-            if cid == 9:
-                gain = (1,) * (level - 1)
-            else:
-                gain = (1,) * max(0, level - 2)
-                self.bonus_chance = 0.5 if level == 2 else 0
-        self.ev, self.p_win, self.p_bust = value(ctx, outs, tuple(cards), gain)
+            n, self.bonus_chance = bonus_checks(cards[-1], level)
+            gain = (1,) * n
+        self.ev, self.p_win, self.p_bust = value(ctx, outs, tuple(cards), gain, self.livers)
         self.outs, self.gain = outs, gain
         # Bell's successful two-glass outcome precedes the single-glass failures.
         self.fam_counts = (2 if 5 in cards else 1,) + (1,) * (len(outs) - 1)
@@ -391,19 +434,19 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False):
             lines.append(Line(pre_steps + [f"Pukey Kiss, take {POS[g['pos']]} ({fmt(g['abv'])}) - it goes to Femme"],
                               resolve(ctx, [g], fam_from([g]), kiss=True), g['pos'], pre_cards + [9], ctx, est, mine=[g], level=max(have[9])))
         if 5 in have and len(rem) >= 2:
-            fail = {1: .5, 2: .3, 3: .1}.get(max(have[5]), 0.0)
+            fail = bell_fail(max(have[5]))
             fams = [(1 - fail, rem)] + [(fail * p, x) for p, x in fam_from([g])]
             lines.append(Line(pre_steps + [f"Bell of Confusion, take {POS[g['pos']]} ({fmt(g['abv'])})"
                                            + (f" ({fail:.0%} fail)" if fail else '')],
                               resolve(ctx, [g], fams), g['pos'], pre_cards + [5], ctx, est, mine=[g]))
     if 2 in have and len(G) >= 3:
-        half = {1: 0, 2: .1, 3: .25, 4: .5}.get(max(have[2]), 0)
+        half, cut = double_fist_halving(max(have[2]))
         for a, b in itertools.combinations(range(len(G)), 2):
             rest = [g for k, g in enumerate(G) if k not in (a, b)]
             mine = [G[a], G[b]]
             outs = [(o[0] * (1 - half),) + o[1:] for o in resolve(ctx, mine, fam_from(mine))]
             if half:
-                outs += [(o[0] * half,) + o[1:] for o in resolve(ctx, mine, fam_from(mine), my_mult=0.5)]
+                outs += [(o[0] * half,) + o[1:] for o in resolve(ctx, mine, fam_from(mine), my_mult=cut)]
             lines.append(Line(pre_steps + [f"Double-Fist: drink {POS[G[a]['pos']]} + {POS[G[b]['pos']]} "
                                            f"({fmt(G[a]['abv'] + G[b]['abv'])}), Femme gets the other"],
                               outs, None, pre_cards + [2], ctx, est, mine=mine))
@@ -508,7 +551,7 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2):
     # one or two "setup" cards before the finisher
     def setups(G, hv):
         if 4 in hv:
-            k = 1 + max(hv[4])
+            k = blessing_mult(max(hv[4]))
             for i in range(len(G)):
                 G2 = [dict(g, abv=g['abv'] * k) if j == i else g for j, g in enumerate(G)]
                 yield f"Demon's Blessing on {POS[G[i]['pos']]} (x{k} -> {fmt(G2[i]['abv'])})", G2, minus(hv, 4), 4, False
@@ -521,9 +564,8 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2):
                            G2, minus(hv, 8), 8, True)
         if 3 in hv:
             yield 'Cool Off', G, minus(hv, 3), 3, False
-        if 7 in hv:
-            n = (ctx.P.get('glasses_drunk') or 0)
-            if n: yield f"Doping (Demon's Liver next turn: -{max(hv[7])} per glass for 2 turns)", G, minus(hv, 7), 7, False
+        if 7 in hv:   # a Liver for each glass you drink this turn, whatever you drank before
+            yield f"Doping (a Demon's Liver -{max(hv[7])} per glass you drink now: your glasses -{max(hv[7])} for 2 turns)", G, minus(hv, 7), 7, False
         if 1 in hv and not ctx.opened:
             yield 'Check any glass (makes Femme use her centre-glass rules)', G, minus(hv, 1), 1, False
 
@@ -633,7 +675,7 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
                 remaining = playable(cool, left, cool.P['cur'], cool.P['max'], coins - ctx0.trick_cost * len(used))
                 ls += finishers(cool, G, remaining, ['Cool Off'], [3])
             if 4 in have:
-                k = 1 + max(have[4])
+                k = blessing_mult(max(have[4]))
                 for i in range(3):
                     G2 = [dict(g, abv=g['abv'] * k) if j == i else g for j, g in enumerate(G)]
                     ls += finishers(c2, G2, {a: b for a, b in have.items() if a != 4}, ['Blessing'], [4])
