@@ -1,12 +1,20 @@
-import ctypes, ctypes.wintypes as wt, struct, subprocess
+import ctypes, ctypes.wintypes as wt, struct
 
 k32 = ctypes.WinDLL('kernel32', use_last_error=True)
 PROCESS_VM_READ = 0x10; PROCESS_QUERY_INFORMATION = 0x400
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+WAIT_TIMEOUT = 0x102
 
 class MBI(ctypes.Structure):
     _fields_ = [('BaseAddress', ctypes.c_void_p), ('AllocationBase', ctypes.c_void_p),
                 ('AllocationProtect', wt.DWORD), ('PartitionId', wt.WORD), ('RegionSize', ctypes.c_size_t),
                 ('State', wt.DWORD), ('Protect', wt.DWORD), ('Type', wt.DWORD)]
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [('dwSize', wt.DWORD), ('cntUsage', wt.DWORD), ('th32ProcessID', wt.DWORD),
+                ('th32DefaultHeapID', ctypes.c_void_p), ('th32ModuleID', wt.DWORD),
+                ('cntThreads', wt.DWORD), ('th32ParentProcessID', wt.DWORD),
+                ('pcPriClassBase', wt.LONG), ('dwFlags', wt.DWORD), ('szExeFile', ctypes.c_wchar * 260)]
 
 class MODULEENTRY32(ctypes.Structure):
     _fields_ = [('dwSize', wt.DWORD), ('th32ModuleID', wt.DWORD), ('th32ProcessID', wt.DWORD),
@@ -16,23 +24,49 @@ class MODULEENTRY32(ctypes.Structure):
 
 EXE = 'PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe'
 
-def find_pid():
-    out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {EXE}', '/FO', 'CSV', '/NH'],
-                         capture_output=True, text=True).stdout
-    for line in out.splitlines():
-        if EXE in line:
-            return int(line.split('","')[1])
-    return None
+def find_pid(exe=EXE):
+    """Find the game PID via Win32 process snapshot (no subprocess or console window)."""
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return None
+    try:
+        pe = PROCESSENTRY32W(); pe.dwSize = ctypes.sizeof(pe)
+        target = exe.lower()
+        ok = k32.Process32FirstW(snap, ctypes.byref(pe))
+        while ok:
+            if pe.szExeFile.lower() == target:
+                return int(pe.th32ProcessID)
+            ok = k32.Process32NextW(snap, ctypes.byref(pe))
+        return None
+    finally:
+        k32.CloseHandle(snap)
 
 class Proc:
     def __init__(self, pid=None):
+        self.h = None
         self.pid = pid or find_pid()
         if not self.pid:
             raise RuntimeError('game not running')
         self.h = k32.OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, False, self.pid)
         if not self.h:
             raise ctypes.WinError(ctypes.get_last_error())
-        self.base, self.size = self._module()
+        try:
+            self.base, self.size = self._module()
+        except Exception:
+            self.close()
+            raise
+
+    def alive(self):
+        return bool(self.h) and k32.WaitForSingleObject(self.h, 0) == WAIT_TIMEOUT
+
+    def close(self):
+        h, self.h = getattr(self, 'h', None), None
+        if h:
+            try: k32.CloseHandle(h)
+            except Exception: pass
+
+    def __del__(self):
+        self.close()
 
     def _module(self):
         snap = k32.CreateToolhelp32Snapshot(0x8 | 0x10, self.pid)

@@ -11,6 +11,7 @@ class Replay(unittest.TestCase):
     def test_logged_turns_match_model(self):
         verify.LOG = os.devnull
         for name in sorted(os.listdir(FIX)):
+            if not name.endswith('.jsonl'): continue
             v = verify.Verifier()
             with open(os.path.join(FIX, name), encoding='utf-8') as f:
                 for line in f:
