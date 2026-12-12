@@ -31,6 +31,12 @@ DRINKS = {str(i): dict(DrinkID=i, Alcohol=v, bIsSpecial=i >= 50, bDrawOnlyByTran
 
 
 class Offers(unittest.TestCase):
+    def test_offer_uses_live_partner_even_when_progress_lags(self):
+        progress = dict(LastSuggestedFamRule=asset(14), LastSuggestedFamRulePartner=asset(9))
+        current = (asset(17), asset(2))
+        self.assertEqual(planner.current_offer(dict(offer=current), progress), current)
+        self.assertEqual(planner.current_offer({}, progress), (asset(14), asset(9)))
+
     def test_partial_dump_gates_and_abilities(self):
         s = position()
         prog = dict(UnlockedDrinks=['DA_Drink_0120'])
@@ -147,6 +153,45 @@ class Deck(unittest.TestCase):
 
 
 class Hand(unittest.TestCase):
+    def test_limit_can_choose_check_before_placement(self):
+        s = position(1, 3)
+        with patch.object(random, 'choice', side_effect=lambda choices: choices[0]):
+            limited = sim.with_rules(dict(s, glasses=[]), [('LockRandomTrickType', 0)])
+            self.assertEqual(limited['limit_type'], 1)
+            for g in s['glasses']: g['opened'] = True
+            limited = sim.with_rules(s, [('LockRandomTrickType', 0)])
+            self.assertEqual(limited['limit_type'], 3)
+
+    def test_triple_expires_before_discard_and_kept_cards_stay_in_order(self):
+        s = sim.with_rules(position(1, 2, 4), planner.rule_abilities({}, asset(2)))
+        s.update(hand_limit_total=2, coin_gain_mult=1.5)
+        g = game.Game(s)
+        line = next(l for l in advisor._advise(s, depth=1)['all'] if not l.cards)
+        with patch.object(game, 'card', side_effect=lambda i: dict(id=i)), \
+                patch.object(g, 'draw_base', return_value=1), patch.object(g, 'random_rule', return_value=[]), \
+                patch.object(advisor, 'keep_value', side_effect=lambda ctx, h, mx: h['id']):
+            g.apply(line)
+        self.assertEqual([h['id'] for h in g.s['hand']], [2, 4])
+        self.assertEqual(g.s['coins'], s['coins'] + 60)
+
+    def test_double_fist_draws_interleave_in_board_array_order(self):
+        s = position(2)
+        s['glasses'][0]['drink_id'] = 70
+        s['glasses'][1]['drink_id'] = 50
+        s['glasses'].reverse()
+        line = next(l for l in advisor._advise(s, depth=1)['all'] if l.cards == [2] and l.gain.count(0) == 2
+                    and len(l.gain) == 4)
+        self.assertEqual(line.gain, (8, 0, 9, 0))
+
+    def test_house_special_then_liver_then_base(self):
+        s = position(7)
+        s['glasses'][0]['drink_id'] = 60
+        line = next(l for l in advisor._advise(s, depth=1)['all'] if l.cards == [7] and l.take == 0)
+        g = game.Game(s)
+        with patch.object(game, 'card', side_effect=lambda i: dict(id=i)), patch.object(g, 'draw_base', return_value=1):
+            g.apply(line)
+        self.assertEqual([h['id'] for h in g.s['hand']], [5, 101, 1])
+
     def test_check_reroll_once_and_seal_probabilities(self):
         class Decisions:
             def __init__(self, indices):

@@ -99,6 +99,7 @@ class DiscardSearch(unittest.TestCase):
         from test_advisor import snap
         s = snap((4, 40), (10, 78), [], [(1, 1, 1), (2, 1, 2), (3, 1, 2), (4, 1, 10),
                                          (5, 1, 10), (7, 1, 4), (8, 1, 2), (9, 1, -4)])
+        s['goal'] = 'win'  # The automatic level goal also scores whether Kiss was played.
         chosen, info = search.best_discard(s, PROG, limit=7, extra=1, default_drop=[1], n=32, seed=19, budget=60)
         self.assertFalse(info['override'])
         self.assertEqual(chosen, [1])

@@ -259,7 +259,7 @@ def _best_discard(s, prog, limit, extra, default_drop=None, n=256, seed=19, budg
                                  win_best=0.0, win_default=0.0, playouts=0, candidates=len(ranked),
                                  samples=0, secs=time.time() - t0)
 
-    reward = math.floor(game.DISCARD_COINS * extra * planner.gain_multiplier(s))
+    reward = game.discard_reward(s, extra)
     live_glasses = [g for g in (s.get('glasses') or []) if not g.get('selected_by')]
     s0 = dict(s, glasses=list(s['glasses']) if len(live_glasses) >= 3 else [],
               coins=min(999, s.get('coins', 0) + reward), goal=goal, hand_limit_total=limit)

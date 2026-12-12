@@ -261,16 +261,19 @@ def main():
         except Exception: log('verify error:' + chr(10) + traceback.format_exc())
         picking = snap['glasses'] and not any(g['selected_by'] for g in snap['glasses'])
         key = json.dumps([snap.get('rule_offer_open'), snap.get('deck'), snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
-                          (bg.get('progress') or {}).get('LastSuggestedFamRule'), state['target'],
+                          snap.get('offer'), state['target'],
                           (bg.get('progress') or {}).get('bFamInRoom'),
                           json.dumps((bg.get('progress') or {}).get('Search'), default=str),
                           [(g['alc'], g['mult'], g['selected_by'], g.get('loc') and round(g['loc'][0])) for g in snap['glasses']]], default=str)
         track_cool_off(snap)
+        if snap.get('rule_offer_open'):
+            state['last_offer'] = planner.current_offer(snap, bg.get('progress') or {})
         if snap.get('rule_offer_open') != state.get('offer_open'):
             state['offer_open'] = snap.get('rule_offer_open')
             pr = bg.get('progress') or {}
-            log(f"rule offer screen {'open' if state['offer_open'] else 'closed'}: suggested={pr.get('LastSuggestedFamRule')} "
-                f"partner={pr.get('LastSuggestedFamRulePartner')} pending={pr.get('NextFamRule')}")
+            offer, partner = state.get('last_offer', (None, None))
+            log(f"rule offer screen {'open' if state['offer_open'] else 'closed'}: suggested={offer} "
+                f"partner={partner} pending={pr.get('NextFamRule')}")
         if state.get('busy') and time.time() - state.get('busy_since', 0) > 10:
             log('advice worker took over 10 s - starting a fresh one'); state['busy'] = False
         if key != state.get('adv_key') and not state.get('busy'):

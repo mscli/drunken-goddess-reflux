@@ -305,7 +305,9 @@ class Ctx:
         cid = h['id']
         if cid in PASSIVE_OFFSETS: return False
         if self.lock_first and self.s.get('first_used_trick', -1) not in (-1, 0, cid): return False
-        if cid == 1 and not self._has_unopened: return False
+        # CanUseTrick (4ded7df) rejects Check only for a nonempty board
+        # with no closed glasses. Limit chooses its type before placement.
+        if cid == 1 and self.s.get('glasses') and not self._has_unopened: return False
         if self.trick_cost and coins < self.trick_cost: return False
         if self.req_vs_fam and cur < self.F['cur']: return False
         base = (h['rank_req'] or [h['req']])[0]
@@ -601,9 +603,14 @@ def _calc_gain(mine, cards):
     if len(mine) == 1:
         sc = special_card(mine[0].get('drink_id'))
         return (sc, 0) if sc else (0,)
-    _sync_cache()
-    sp = [c for c in (_SPECIAL_CARD.get(g.get('drink_id'), _SPECIAL_FALLBACK.get(g.get('drink_id'))) for g in mine) if c]
-    return tuple(sp) + (0,) * len(mine)
+    # DrawCard queues base then special per glass. In the observed hand the
+    # first base arrives last. Use board array order, independent of screen X.
+    queue = []
+    for g in sorted(mine, key=lambda g: g.get('board_index', 0)):
+        queue.append(0)
+        sc = special_card(g.get('drink_id'))
+        if sc: queue.append(sc)
+    return tuple(queue[1:]) + (0,)
 
 
 def _calc_score(ev, cards, ctx):
@@ -1155,6 +1162,9 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
         gl.sort(key=lambda g: g['loc'][0])
     G = [dict(g, pos=(0 if g['loc'][0] < -5 else 2 if g['loc'][0] > 5 else 1),
               abv=glass_abv(g['alc'] * (g['mult'] or 1))) for g in gl]
+    if gl is not raw_glasses:
+        for g, source in zip(G, gl):
+            g['board_index'] = raw_glasses.index(source)
     raw_hand = s['hand']
     fast1 = fast and depth == 1
     if fast1 and not raw_hand:

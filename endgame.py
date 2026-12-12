@@ -137,11 +137,10 @@ def gain_on(line, board):
     Heaven or Hell turned that glass, every glass drunk gives a base draw; Pukey Kiss and Breakthrough draw by rank"""
     if 9 in line.cards or (6 in line.cards and not line.drank): return line.gain
     turned = {_POS[m.group(1)] for st in line.steps for m in [re.match(r'Heaven or Hell on (LEFT|MIDDLE|RIGHT)', st)] if m}
-    by_pos = {g['pos']: g for g in board}
     pos = drunk_positions(line)
-    specials = [advisor.special_card(by_pos[q].get('drink_id')) for q in pos if q in by_pos and q not in turned]
+    mine = [g if g['pos'] not in turned else dict(g, drink_id=0) for g in board if g['pos'] in pos]
     checks = (1,) * line.gain.count(1) if 6 in line.cards else ()
-    return tuple(c for c in specials if c) + (0,) * len(pos) + checks
+    return advisor._calc_gain(mine, line.cards) + checks
 
 
 class Solver:
