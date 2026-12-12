@@ -4,7 +4,7 @@ limit, Femme's rule every third turn and the permanent max cost of Cool Off.
 
 The planner (planner.best_move) uses it to judge a move by how often whole showdowns are won after it, instead
 of by a two-turn score."""
-import math, random
+import bisect, math, random
 import planner, sim
 import advisor, knowledge
 
@@ -17,8 +17,55 @@ COIN_RESERVE = 300   # coins kept back for rule swaps
 BAR_SAMPLES = 4
 
 
+_K_REF = None
+_SPECIAL_DRINKS = frozenset()
+_GAME_LEVELS = {}
+_RULE_ABILITIES = {}
+_BOARDS_CUM_CACHE = {}
+_BOARD_ODDS_CACHE = {}
+
+
 def _k():
     return advisor.K or knowledge.load()
+
+
+def _k_cache(k=None):
+    global _K_REF, _SPECIAL_DRINKS, _GAME_LEVELS, _RULE_ABILITIES
+    if k is None: k = _k()
+    if k is not _K_REF:
+        _K_REF = k
+        _SPECIAL_DRINKS = frozenset(
+            f"DA_Drink_{x.get('DrinkID', 0):04d}"
+            for x in (k.get('drinks') or {}).values() if x.get('bIsSpecial')
+        )
+        _GAME_LEVELS = {g.get('LevelIndex'): g for g in (k.get('game_levels') or {}).values() if 'LevelIndex' in g}
+        _RULE_ABILITIES = {}
+        _BOARD_ODDS_CACHE.clear()
+    return k
+
+
+def _abv_mult(s):
+    fe = s.get('fam_effects')
+    if not fe: return 1
+    m = 1
+    for c, v in fe:
+        name = c.replace('class ', '').replace('BCS_FamSkillAbility_', '').replace('GA_FamSkillEffect_', '').removesuffix('_C')
+        if name == 'MultiplyGlassAlcohol': m = v or 1
+    return m
+
+
+def _boards_cum(boards):
+    entry = _BOARDS_CUM_CACHE.get(id(boards))
+    if entry is not None and entry[0] is boards:
+        return entry[1]
+    acc = 0.0
+    cum = []
+    for p, _ in boards:
+        acc += p
+        cum.append(acc)
+    if len(_BOARDS_CUM_CACHE) > 64: _BOARDS_CUM_CACHE.clear()
+    _BOARDS_CUM_CACHE[id(boards)] = (boards, cum)
+    return cum
 
 
 def card(cid, ranks=None):
@@ -28,20 +75,24 @@ def card(cid, ranks=None):
     return e
 
 
-def rule_ok(asset, prog, s):
+def rule_ok(asset, prog, s, _unl=None, _n_spec=None):
     """Femme can offer this rule now: enabled, required drinks / unlocked specials met, and she is at or above its
     RequiredFamAlcoholPercent (the game's eligibility check, 4dcdde0)"""
-    k = _k()
+    k = _k_cache()
     d = (k.get('fam_rules') or {}).get(asset)
     if not d: return True   # not in the dump: assume offerable
     if not d.get('bIsEnabled', True): return False
-    unl = set((prog or {}).get('UnlockedDrinks') or [])
-    if any(str(x).split(' ')[0] not in unl for x in d.get('RequiredUnlockedDrinks') or []): return False
-    drinks = {f"DA_Drink_{x.get('DrinkID', 0):04d}": x for x in (k.get('drinks') or {}).values()}
-    if sum(1 for x in unl if drinks.get(x, {}).get('bIsSpecial')) < (d.get('RequiredUnlockedSpecialDrinkCount') or 0): return False
+    unl = _unl if _unl is not None else set((prog or {}).get('UnlockedDrinks') or [])
+    req_d = d.get('RequiredUnlockedDrinks')
+    if req_d and any(str(x).split(' ')[0] not in unl for x in req_d): return False
+    req_spec = d.get('RequiredUnlockedSpecialDrinkCount') or 0
+    if req_spec:
+        n_spec = _n_spec if _n_spec is not None else sum(1 for x in unl if x in _SPECIAL_DRINKS)
+        if n_spec < req_spec: return False
     pct = d.get('RequiredFamAlcoholPercent') or 0
+    if not pct: return True
     fc, fm = s['fam']['cur'], s['fam']['max']
-    return not pct or (fm > 0 and fc * 100 >= pct * fm)
+    return fm > 0 and fc * 100 >= pct * fm
 
 
 def normalize(s):
@@ -85,35 +136,64 @@ class Game:
                         self.base_buffs.remove(b)
                         break
         self.kiss_used = bool(s.get('kiss_done') or s.get('kiss_used'))
+        self._bctx = None
 
     # ---------- the board ----------
     def new_board(self):
-        limits = (sim.allowed_alcohols(self.s), self.s.get('drink_draw') or {})
+        s = self.s
+        dd = s.get('drink_draw') or {}
+        if not dd and not s.get('fam_effects'):
+            limits = ([], {})
+        else:
+            limits = (sim.allowed_alcohols(s), dd)
         if self.boards is None or limits != self.board_limits:
-            self.boards = planner.board_odds(self.s, self.prog, _k())
+            k = _k_cache()
+            try:
+                dd_key = tuple(sorted((a, tuple(v) if isinstance(v, list) else v) for a, v in dd.items())) if dd else ()
+                unl_key = tuple(self.prog.get('UnlockedDrinks') or ())
+                bkey = (tuple(limits[0]), dd_key, unl_key)
+                cached = _BOARD_ODDS_CACHE.get(bkey)
+            except TypeError:
+                bkey = None; cached = None
+            if cached is None:
+                cached = planner.board_odds(s, self.prog, k)
+                if bkey is not None:
+                    if len(_BOARD_ODDS_CACHE) > 64: _BOARD_ODDS_CACHE.clear()
+                    _BOARD_ODDS_CACHE[bkey] = cached
+            self.boards = cached
             self.board_limits = limits
         boards = self.boards
-        mult = advisor.Ctx(self.s).abv_mult
-        r, acc = self.rng.random(), 0.0
-        for p, b in boards:
-            acc += p
-            if r <= acc: break
-        b = [dict(g, alc=(min(99, self.s['fam']['cur']) if g.get('drink_id') == 120 else g['alc']) * mult)
-             for g in b]
+        cum = _boards_cum(boards)
+        idx = bisect.bisect_left(cum, self.rng.random())
+        b = boards[idx if idx < len(boards) else -1][1]
+        mult = _abv_mult(s)
+        if mult == 1 and (len(b) == 3 and b[0].get('drink_id') != 120 and b[1].get('drink_id') != 120 and b[2].get('drink_id') != 120):
+            b = [b[0].copy(), b[1].copy(), b[2].copy()]
+        else:
+            fcur = s['fam']['cur']
+            b = [dict(g, alc=(min(99, fcur) if g.get('drink_id') == 120 else g['alc']) * mult)
+                 for g in b]
         self.rng.shuffle(b)
-        for g, x in zip(b, (-26, 0, 26)): g['loc'] = (x, 0, 0)
+        if len(b) == 3:
+            b[0]['loc'], b[1]['loc'], b[2]['loc'] = (-26, 0, 0), (0, 0, 0), (26, 0, 0)
+        else:
+            for g, x in zip(b, (-26, 0, 26)): g['loc'] = (x, 0, 0)
         return b
 
     def board_score(self, b):
         """how good a set is for this turn: the solver's best plain take (cards left out to keep playouts fast; scoring
         with the hand was 4x slower for no measured gain)"""
         s = self.s
-        a = advisor._advise(dict(s, glasses=b, hand=[], cool_off_used=self.cool_off_used), self.cool_off_used, depth=1)
-        return a['best'].score if a else -1e18
+        p, f, fe, tr, goal, hard = s['player'], s['fam'], s['fam_effects'], s.get('trick_restriction'), s.get('goal'), s.get('hard')
+        bc = self._bctx
+        if bc is None or bc[1] is not p or bc[2] is not f or bc[3] is not fe or bc[4] is not tr or bc[5] != goal or bc[6] != self.cool_off_used or bc[7] != hard:
+            bc = self._bctx = (advisor.Ctx(s), p, f, fe, tr, goal, self.cool_off_used, hard)
+        return advisor.plain_board_score(bc[0], b)
 
     def level_data(self):
+        _k_cache()
         level = self.prog.get('CurrentGameLevel') or self.s.get('game_level')
-        return next((v for v in _k().get('game_levels', {}).values() if v.get('LevelIndex') == level), {})
+        return _GAME_LEVELS.get(level, {})
 
     def change_base(self):
         gl = self.level_data()
@@ -251,12 +331,20 @@ class Game:
           at or above its RequiredFamAlcoholPercent (Astaquila: drink 120 - unlocked with the Goddess Fragment - and 50%)
         - a pair is offered with chance FamSkillComboBaseChance x her cur/max (pairs come late in a showdown)
         - weights x WeightScaling: 0 = 1, 1 = her cur/max, 2 = a boost once she is at half her max (x2 est.)"""
-        k = _k()
+        k = _k_cache()
         gl = self.level_data()
         if not gl: return []
         fc, fm = self.s['fam']['cur'], self.s['fam']['max']
         ratio = min(max(fc / fm, 0.0), 1.0) if fm > 0 else 0.0
-        ok = lambda a: rule_ok(a, self.prog, self.s)
+        unl = set((self.prog or {}).get('UnlockedDrinks') or [])
+        n_spec = sum(1 for x in unl if x in _SPECIAL_DRINKS)
+        ok_cache = {}
+
+        def ok(a):
+            v = ok_cache.get(a)
+            if v is None:
+                v = ok_cache[a] = rule_ok(a, self.prog, self.s, unl, n_spec)
+            return v
 
         def scale(mode):
             return 1.0 if not mode else ratio if mode == 1 else (2.0 if fm > 0 and 2 * fc >= fm else 1.0)
@@ -269,7 +357,13 @@ class Game:
         src = combos if combos and self.rng.random() < cc else pool
         if not src: return []
         assets = self.rng.choices([a for a, w in src], weights=[w for a, w in src])[0]
-        return [x for a in assets for x in planner.rule_abilities(k, a)]
+        out = []
+        for a in assets:
+            ab = _RULE_ABILITIES.get(a)
+            if ab is None:
+                ab = _RULE_ABILITIES[a] = planner.rule_abilities(k, a)
+            out.extend(ab)
+        return out
 
     def play(self):
         for _ in range(MAX_TURNS):
@@ -279,5 +373,5 @@ class Game:
 
 
 def default_policy(g, s):
-    a = advisor.advise(dict(s, cool_off_used=g.cool_off_used), cool_off_used=g.cool_off_used, depth=1)
+    a = advisor.advise(s, cool_off_used=g.cool_off_used, depth=1, fast=True)
     return a['best'] if a else None
