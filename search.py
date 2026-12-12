@@ -79,7 +79,8 @@ def best_move(s, prog, cool_off_used=0, seed=7, **kw):
     if ENDGAME:
         import endgame
         if endgame.applicable(s):
-            r = endgame.best_move(s, prog, cool_off_used=cool_off_used, seed=seed, budget=endgame.BUDGET)
+            r = endgame.best_move(s, prog, cool_off_used=cool_off_used, seed=seed, budget=endgame.BUDGET,
+                                  max_budget=min(endgame.BUDGET_MAX, kw.get('max_budget') or endgame.BUDGET_MAX))
             if r: return r
     if SEARCH == 'mcts':
         import mcts

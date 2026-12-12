@@ -22,6 +22,7 @@ _K_REF = None
 _SPECIAL_DRINKS = frozenset()
 _GAME_LEVELS = {}
 _RULE_ABILITIES = {}
+_RULE_SOURCES = {}
 _BOARDS_CUM_CACHE = {}
 _BOARD_GROUPS_CACHE = {}
 _BOARD_ODDS_CACHE = {}
@@ -528,7 +529,16 @@ class Game:
     def rule_sources(self):
         k = _k_cache()
         gl = modes.fam_rule_level_data(self.prog, k) if modes.is_challenge(self.prog, self.s) else self.level_data()
-        return offer_sources(k, gl or {}, self.prog, self.s)
+        # the tables depend only on her level data, her intoxication and the unlocked drinks: cached (the endgame
+        # solver asks for them on every enumerated branch)
+        fc, fm = self.s['fam']['cur'], self.s['fam']['max']
+        ck = ((gl or {}).get('_name'), (gl or {}).get('LevelIndex'), modes.is_challenge(self.prog, self.s), fc, fm,
+              tuple(sorted(self.prog.get('UnlockedDrinks') or ())))
+        hit = _RULE_SOURCES.get(ck)
+        if hit is None:
+            if len(_RULE_SOURCES) > 4096: _RULE_SOURCES.clear()
+            hit = _RULE_SOURCES[ck] = offer_sources(k, gl or {}, self.prog, self.s)
+        return hit
 
     def rule_offers(self):
         return [(p, a) for a, p in offer_distribution(*self.rule_sources())] or [(1.0, [])]

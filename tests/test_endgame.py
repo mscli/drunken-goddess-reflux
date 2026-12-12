@@ -90,6 +90,22 @@ class Endgame(unittest.TestCase):
         se = (max(m * (1 - m), 0.01) / n) ** 0.5
         self.assertLessEqual(lo - 3 * se, m); self.assertGreaterEqual(hi + 3 * se, m)
 
+    def test_hand_limit_discards_inside_the_tree(self):
+        # a full hand drinking a house special draws two cards: every enumerated position is back at the limit, with
+        # the simulator's own discard order (a dead Blessing goes before a Check at a max of 10)
+        import endgame
+        s = dict(snap((4, 10), (66, 72), [1, 5, 5], [(1, 1, 1), (1, 1, 1), (4, 1, 10), (2, 1, 2), (8, 1, 2), (3, 1, 2), (6, 1, 2)]), goal='win')
+        s['glasses'][0]['drink_id'] = 60   # a weak house special: its card joins the hand
+        sv = endgame.Solver(s, dict(PROG9, BaseHandLimit=7, CachedPassiveTotals={}), budget=30)
+        a = advisor._advise(dict(s), depth=1)
+        line = next(l for l in a['all'] if l.steps == ['take LEFT (1)'])
+        terms = sv.line_terms(sv.base, 0, 0, line, 1, 'root')
+        states = [t for p, t in terms if isinstance(t, endgame.State)]
+        self.assertTrue(states)
+        for st in states:
+            self.assertLessEqual(len(st.s['hand']), 7)
+            self.assertNotIn(4, [h['id'] for h in st.s['hand']])   # the Blessing (needs 10) is the dead card
+
     def test_search_uses_it_near_the_end(self):
         import search
         a, res = search.best_move(snap((5, 24), (68, 72), [5, 1, 1], [(2, 1, 2)]), PROG)

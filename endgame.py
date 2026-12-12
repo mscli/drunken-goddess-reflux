@@ -16,15 +16,19 @@ is a leaf too. The result says how much of each line's probability mass was sett
 import copy, itertools, math, random, re, time
 import advisor, game, mcts, search
 
-DEPTH = 2            # turns enumerated in full (this one included)
+DEPTH = 2            # turns enumerated in full (this one included); a third is tried when the second was quick
+DEPTH_MAX = 3
 BUDGET = 2.2         # seconds for the whole solve (search.BUDGET minus the solver's own enumeration)
+BUDGET_MAX = 3.6     # playouts may run on to this while the choice is still open (mcts.BUDGET_MAX minus overhead)
 BUILD_SHARE = 0.6    # part of the budget for building the tree; the rest goes to playouts on open leaves
-LINES_PER_SET = 6    # at later turns only the solver's top lines of a set are candidates
+LINES_PER_SET = 6    # at later turns at least the solver's top lines of a set are candidates; all of them when the
+                     # estimated cost fits the build time
 Z = 2.0              # half-width of a leaf's interval in standard errors
 PRIOR_N, PRIOR_VAR = 2, 0.25
 EPS = 0.005          # two lines closer than this are a tie: the solver's own ranking decides
 MIN_MASS = 1e-6      # branches below this probability are dropped
 PLAYOUT_BATCH = 4
+CLOSE_STAKES = 0.03  # a rival must be able to win by this much before the playouts run past the base budget
 APPLY_SECS = 1.5e-5   # est. cost of one simulator step (cost estimates only)
 MIN_COVER = 0.5      # share of the next turn's positions that must fit the build time, else mcts takes the turn
 MIN_SHARE = 0.5      # some line must end the showdown within the horizon this often, else mcts takes the turn
@@ -132,25 +136,44 @@ def drunk_positions(line):
     return (line.take,)
 
 
-def gain_on(line, board):
+def gain_on(line, board, parsed=None):
     """the line's draws on another set with the same ABVs (advisor.Line's rule): a house special gives its card unless
-    Heaven or Hell turned that glass, every glass drunk gives a base draw; Pukey Kiss and Breakthrough draw by rank"""
-    if 9 in line.cards or (6 in line.cards and not line.drank): return line.gain
-    turned = {_POS[m.group(1)] for st in line.steps for m in [re.match(r'Heaven or Hell on (LEFT|MIDDLE|RIGHT)', st)] if m}
-    pos = drunk_positions(line)
+    Heaven or Hell turned that glass, every glass drunk gives a base draw; Pukey Kiss and Breakthrough draw by rank.
+    parsed: gain_parse(line), when the same line is read on many sets"""
+    pos, turned = parsed or gain_parse(line)
+    if pos is None: return line.gain
     mine = [g if g['pos'] not in turned else dict(g, drink_id=0) for g in board if g['pos'] in pos]
     checks = (1,) * line.gain.count(1) if 6 in line.cards else ()
     return advisor._calc_gain(mine, line.cards) + checks
 
 
+def gain_parse(line):
+    """(positions drunk, positions Heaven or Hell turned) of a line; (None, None) when its draws don't depend on the set"""
+    if 9 in line.cards or (6 in line.cards and not line.drank): return None, None
+    turned = {_POS[m.group(1)] for st in line.steps for m in [re.match(r'Heaven or Hell on (LEFT|MIDDLE|RIGHT)', st)] if m}
+    return drunk_positions(line), turned
+
+
+def gain_parse(line):
+    """(positions drunk, positions Heaven or Hell turned) of a line; (None, None) when its draws don't depend on the set"""
+    if 9 in line.cards or 6 in line.cards: return None, None
+    turned = {_POS[m.group(1)] for st in line.steps for m in [re.match(r'Heaven or Hell on (LEFT|MIDDLE|RIGHT)', st)] if m}
+    return drunk_positions(line), turned
+
+
 class Solver:
-    def __init__(self, s, prog, cool_off_used=0, budget=BUDGET, depth=DEPTH, seed=7, policy_mode=False, changes=True):
+    def __init__(self, s, prog, cool_off_used=0, budget=BUDGET, depth=DEPTH, seed=7, policy_mode=False, changes=True,
+                 max_budget=None):
         """policy_mode: at later turns play the solver's own pick instead of the best line (what a playout does);
-        changes=False: Lock In every set (both for validation against plain playouts)"""
+        changes=False: Lock In every set (both for validation against plain playouts);
+        max_budget: playouts may run on to it while the choice between this turn's lines is still open"""
         self.prog, self.seed, self.policy_mode, self.depth, self.changes = prog or {}, seed, policy_mode, depth, changes
         self.t0 = time.time()
         self.deadline = self.t0 + budget
+        self.max_deadline = self.t0 + max(budget, max_budget or budget)
         self.build_deadline = self.t0 + budget * BUILD_SHARE
+        self.lines_cap = LINES_PER_SET   # lines per set at later turns (None = all), set by solve()
+        self.build_secs = 0.0
         hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
         hl += ((prog or {}).get('CachedPassiveTotals') or {}).get('HandLimitBonus') or 0
         self.base = dict(s, hand_limit_total=hl, cool_off_used=cool_off_used)
@@ -197,13 +220,22 @@ class Solver:
             if res:
                 terms.append((o[0], (search.playout_value(g, res), float(search.goal_hit(g, res)))))
                 continue
-            # Reset changes the hand before draws, including their decay.
-            # Sample that line from the pre-draw state as a horizon leaf.
+            # the sets this line stands for differ only in the cards their house specials give: the same outcome and
+            # the same draw structure, so one probe serves them all
+            by_gain = {}
+            parsed = gain_parse(forced) if variants else None
+            for share, board in variants or [(1.0, None)]:
+                gain = forced.gain if board is None else gain_on(forced, board, parsed)
+                by_gain[gain] = by_gain.get(gain, 0.0) + share
+            faces = []
+            for gain, share in by_gain.items():
+                f = forced
+                if gain != forced.gain:
+                    f = advisor.Line.__new__(advisor.Line); f.__dict__.update(forced.__dict__); f.gain = gain
+                faces.append((share, f))
+            # Reset changes the hand before draws, including their decay: that line is a horizon leaf from the pre-draw state
             if depth == 0 or 10 in forced.cards:
-                for share, board in variants or [(1.0, None)]:
-                    f = forced
-                    if board is not None:
-                        f = advisor.Line.__new__(advisor.Line); f.__dict__.update(forced.__dict__); f.gain = gain_on(forced, board)
+                for share, f in faces:
                     key = (parent, tuple(o[1:4]), mcts._state(f), f.fam_counts)
                     leaf = self.leaves.get(key) or self.leaves.setdefault(key, Leaf(s, perm_lost, cool_off_used, f, key))
                     terms.append((o[0] * share, leaf))
@@ -229,29 +261,30 @@ class Solver:
                     tw = sum(w for a, w in src)
                     if share <= 0 or tw <= 0: continue
                     rule_opts += [(share * w / tw, roll + [n]) for n, (a, w) in enumerate(src)]
-            for pb, b in bonus:
-                for pd, idx in draw_opts:
-                    for pr, r in rule_opts:
-                        p = o[0] * pb * pd * pr
-                        if p <= MIN_MASS: continue
-                        script = [0.0] + ([b] if b is not None else []) + idx + r
-                        pending = [(p, ())]
-                        while pending:
-                            mass, hand = pending.pop()
-                            g2 = self.game(s, ScriptRng(script, hand), perm_lost, cool_off_used)
-                            self.n_apply += 1
-                            try:
-                                r2 = g2.apply(forced)
-                            except HandChoice as choice:
-                                self.check()
-                                count = choice.args[0]
-                                pending.extend((mass / count, hand + (j,)) for j in range(count))
-                                continue
-                            if r2:
-                                terms.append((mass, (search.playout_value(g2, r2), float(search.goal_hit(g2, r2)))))
-                            else:
-                                st = State(g2, depth)
-                                terms.append((mass, self.states.setdefault(st.key, st)))
+            for share, f in faces:
+                for pb, b in bonus:
+                    for pd, idx in draw_opts:
+                        for pr, r in rule_opts:
+                            p = o[0] * share * pb * pd * pr
+                            if p <= MIN_MASS: continue
+                            script = [0.0] + ([b] if b is not None else []) + idx + r
+                            pending = [(p, ())]
+                            while pending:
+                                mass, hand = pending.pop()
+                                g2 = self.game(s, ScriptRng(script, hand), perm_lost, cool_off_used)
+                                self.n_apply += 1
+                                try:
+                                    r2 = g2.apply(f)
+                                except HandChoice as choice:
+                                    self.check()
+                                    count = choice.args[0]
+                                    pending.extend((mass / count, hand + (j,)) for j in range(count))
+                                    continue
+                                if r2:
+                                    terms.append((mass, (search.playout_value(g2, r2), float(search.goal_hit(g2, r2)))))
+                                else:
+                                    st = State(g2, depth)
+                                    terms.append((mass, self.states.setdefault(st.key, st)))
             self.check()
         return terms
 
@@ -265,14 +298,13 @@ class Solver:
         return b
 
     def set_groups(self, st):
-        """[(prob, representative board)]: sets the model plays alike share one entry. The lines of a set depend on
-        its ABVs, Amaretto and the glass-effect flag; the card a house special gives only matters to the hand of the
-        turn after, so it is kept apart only while that turn is still enumerated (st.depth > 1)"""
+        """[(prob, representative board, [(share, member board)])]: sets the model plays alike share one solver call.
+        The lines of a set depend on its ABVs, Amaretto and the glass-effect flag; the card a house special gives
+        only changes the draws, which every member set gets separately (gain_on)"""
         groups = {}
         mult = advisor.Ctx(st.s).abv_mult   # Double / Triple: the glasses on the board carry the multiplied ABV (game.new_board)
         for p, b in self.boards(st.s):
-            gk = lambda x: (x['alc'], x.get('drink_id') == advisor.AMARETTO_ID, bool(x.get('ignore_glass_effects')),
-                            advisor.special_card(x.get('drink_id')) or 0 if st.depth > 1 else 0)
+            gk = lambda x: (x['alc'], x.get('drink_id') == advisor.AMARETTO_ID, bool(x.get('ignore_glass_effects')))
             b = sorted((dict(x, alc=x['alc'] * mult) for x in b), key=gk)   # members of a group line up glass by glass
             key = tuple(gk(x) for x in b)
             if key in groups: groups[key][0] += p; groups[key][2].append((p, b))
@@ -280,7 +312,7 @@ class Solver:
         return [(p, b, [(q / p, m) for q, m in members]) for p, b, members in groups.values()]
 
     def expand(self, st):
-        """the turn tree of a state: the set odds, each set's arrangements and their lines. Recorded only when complete."""
+        """the turn tree of a state: the set odds and each set's lines. Recorded only when complete."""
         if st.key in self.turns: return
         s, co = st.s, st.cool_off_used
         g = self.game(s, ScriptRng(), st.perm_lost, co)
@@ -291,49 +323,40 @@ class Solver:
             if cost and coins - cost < game.COIN_RESERVE: break
             coins -= cost; n_changes += 1
         if not self.changes: n_changes = 0
-        # where the glasses stand never matters: Femme picks uniformly among the untaken glasses (GA_Fam_SelectGlass)
-        shuffle_matters = False
+        # where the glasses stand never matters to the lines: Femme picks uniformly among the untaken glasses
+        # (GA_Fam_SelectGlass), so one solver call per set. A member set's drinks still land in a random order, which
+        # decides the card a drunk house special gives: its leaves spread over the six shuffles
         sets, children = [], []
+        place = lambda bb, perm: [dict(bb[j], loc=(x, 0, 0), pos=i) for i, (j, x) in enumerate(zip(perm, (-26, 0, 26)))]
         for p_set, b, members in self.set_groups(st):
-            # the shuffles that give the same lines share one solver call; a member set still differs by which of its
-            # drinks lands where, so its leaves spread over every shuffle of the class
-            arrs = {}
-            for perm in itertools.permutations(range(3)):
-                k = tuple((b[j]['alc'], b[j].get('drink_id')) for j in perm)
-                if k in arrs: arrs[k][0] += 1 / 6; arrs[k][1].append(perm)
-                else: arrs[k] = [1 / 6, [perm]]
-            arrs = list(arrs.values())
-            per_arr = []
-            for n, (q, perms) in enumerate(arrs):
-                place = lambda bb, perm: [dict(bb[j], loc=(x, 0, 0), pos=i) for i, (j, x) in enumerate(zip(perm, (-26, 0, 26)))]
-                arr = place(b, perms[0])
-                t1 = time.time()
-                a = advisor._advise(dict(s, glasses=arr, cool_off_used=co), co, depth=1)
-                self.n_advise += 1; self.advise_secs += time.time() - t1
-                cands = ([a['best']] if self.policy_mode else a['all'][:LINES_PER_SET]) if a else []
-                blind = not shuffle_matters
-                if blind: q = 1.0   # no glass can be revealed: Femme's pick is blind to the shuffle, one arrangement does
-                variants = ([(share / len(perms), place(m, perm)) for share, m in members for perm in perms]
-                            if len(members) > 1 else None)
-                lines = [self.line_terms(s, st.perm_lost, co, l, st.depth - 1, st.key, variants) for l in cands]
-                per_arr.append((q, lines))
-                children += [t for terms in lines for p, t in terms if isinstance(t, State)]
-                if blind: break
-            sets.append((p_set, per_arr))
+            t1 = time.time()
+            a = advisor._advise(dict(s, glasses=place(b, (0, 1, 2)), cool_off_used=co), co, depth=1)
+            self.n_advise += 1; self.advise_secs += time.time() - t1
+            cands = ([a['best']] if self.policy_mode else a['all'][:self.lines_cap]) if a else []
+            variants = ([(share / 6, place(m, perm)) for share, m in members for perm in itertools.permutations(range(3))]
+                        if len(members) > 1 else None)
+            lines = [self.line_terms(s, st.perm_lost, co, l, st.depth - 1, st.key, variants) for l in cands]
+            sets.append((p_set, [(1.0, lines)]))
+            children += [t for terms in lines for p, t in terms if isinstance(t, State)]
             self.check()
         self.turns[st.key] = (n_changes, sets)
         for t in children: self.expand(t)
 
-    def cost_estimate(self, st):
-        """seconds the turn tree of st should take: the sets x arrangements x (one solver call + the lines' probes)"""
+    def cost_estimate(self, st, cap=None, n_lines=None):
+        """seconds the turn tree of st should take: the sets x arrangements x (one solver call + the lines' probes;
+        a line's branches are enumerated per member set when its children are enumerated too)"""
         s = st.s
-        n_sets = len(self.set_groups(st))
+        groups = self.set_groups(st)
+        n_sets = len(groups)
+        members = sum(len(m) for p, b, m in groups) / max(n_sets, 1)
+        lines = min(n_lines or LINES_PER_SET, cap) if cap else (n_lines or LINES_PER_SET)
         n_arr = 1   # arrangements don't matter (uniform pick)
         if not self.n_advise:   # calibrate the solver's cost on one set of this position
             t1 = time.time()
             advisor._advise(dict(s, glasses=self.boards(s)[0][1], cool_off_used=st.cool_off_used), st.cool_off_used, depth=1)
             self.n_advise += 1; self.advise_secs += time.time() - t1
-        per_set = self.advise_secs / self.n_advise + LINES_PER_SET * 5 * APPLY_SECS
+        branches = 1 + (members * 4 if st.depth > 1 else 0)   # probes, plus the enumerated branches per member set
+        per_set = self.advise_secs / self.n_advise + lines * 5 * APPLY_SECS * branches
         return n_sets * n_arr * per_set
 
     def is_leaf(self, t):
@@ -422,18 +445,34 @@ class Solver:
                 if isinstance(t, State): mass[t.key] = max(mass.get(t.key, 0.0), p)
         order = sorted(mass, key=lambda k: -mass[k])
         covered, left = 0.0, self.build_deadline - time.time()
+        # every line of a later set is a candidate when that fits the build time, else the solver's top lines
+        n_lines = len(a['all'])
+        if sum(self.cost_estimate(self.states[k], None, n_lines) for k in order) <= left: self.lines_cap = None
+        max_build = self.t0 + (self.max_deadline - self.t0) * BUILD_SHARE
+        total = max(sum(mass.values()), 1e-9)
         for key in order:
             st = self.states[key]
-            est = self.cost_estimate(st)
-            if est > left: break
+            est = self.cost_estimate(st, self.lines_cap, n_lines)
+            if est > left:
+                # short of the coverage the solver needs: the build may run on towards the decision's ceiling
+                if covered / total >= MIN_COVER or time.time() + est > max_build: break
+                self.build_deadline = max_build
+                left = max_build - time.time()
             t1 = time.time()
             try:
                 self.expand(st)
             except Timeout:
-                break
+                if covered / total >= MIN_COVER or self.build_deadline >= max_build: break
+                self.build_deadline = max_build   # the same: run on towards the ceiling for the coverage
+                left = max_build - time.time()
+                try:
+                    self.expand(st)
+                except Timeout:
+                    break
             self.log.append((mass[key], est, time.time() - t1))
             left -= est; covered += mass[key]
         self.covered = covered / max(sum(mass.values()), 1e-9) if mass else 1.0
+        self.build_secs = time.time() - self.t0
         if self.depth > 1 and self.covered < MIN_COVER: raise Timeout()   # the turn ahead would mostly be missing: playouts do better
         # the leading line must mostly end within the horizon, else playouts do better than a wide interval
         memo = {}
@@ -442,13 +481,15 @@ class Solver:
         if self.share < MIN_SHARE: raise Timeout()
         # playouts only while the best line is not settled, on the leaf with the most open mass
         last = 0.0
-        while time.time() + last < self.deadline:
+        while time.time() + last < self.max_deadline:   # past the base budget only while rivals remain (checked below)
             t_iter = time.time()
             memo = {}
             vals = [(l, terms) + self.terms_value(terms, memo) for l, terms in root]
             best = max(vals, key=lambda v: v[2] + v[3])
             rivals = [v for v in vals if v is not best and v[3] > best[2] + EPS]
             if not rivals: break
+            # past the base budget only while a rival could still beat the best by a margin worth the wait (as mcts)
+            if time.time() + last > self.deadline and not any(v[3] > best[2] + CLOSE_STAKES for v in rivals): break
             need = {}
             for v in [best] + rivals: self.leaf_mass(v[1], need, memo)
             if not need: break
@@ -473,7 +514,8 @@ class Solver:
         leaf.vals.append(search.playout_value(g, r)); leaf.wins += search.goal_hit(g, r)
 
 
-def best_move(s, prog, cool_off_used=0, budget=BUDGET, seed=7, depth=DEPTH, a=None, policy_mode=False, changes=True):
+def best_move(s, prog, cool_off_used=0, budget=BUDGET, seed=7, depth=DEPTH, a=None, policy_mode=False, changes=True,
+              max_budget=None):
     """same shape as mcts.best_move: (advise() result with 'best' set, [(line, win rate, value)]), or None when even
     this turn's outcomes do not fit the budget (the caller then falls back to the playout search)"""
     t0 = time.time()
@@ -483,11 +525,21 @@ def best_move(s, prog, cool_off_used=0, budget=BUDGET, seed=7, depth=DEPTH, a=No
     a = a or advisor._advise(dict(s), cool_off_used=cool_off_used, depth=1)
     if not a: return None
     sv = Solver(s, prog, cool_off_used, budget=budget - (time.time() - t0), depth=depth, seed=seed, policy_mode=policy_mode,
-                changes=changes)
+                changes=changes, max_budget=max_budget)
     try:
         res = sv.solve(a)
     except Timeout:
         return None
+    # a quick second turn with paths still open: try a third turn in the time left (kept only if it completes)
+    left = budget - (time.time() - t0)
+    if depth < DEPTH_MAX and sv.covered >= 1.0 and res[0][4] < 0.999 and left > 4 * sv.build_secs:
+        sv3 = Solver(s, prog, cool_off_used, budget=left, depth=depth + 1, seed=seed, policy_mode=policy_mode, changes=changes,
+                     max_budget=max_budget)
+        try:
+            res3 = sv3.solve(a)
+            if sv3.covered >= MIN_COVER: sv, res, depth = sv3, res3, depth + 1
+        except Timeout:
+            pass
     # the solver's own ranking breaks ties: a['all'] is sorted by score, so its first line within EPS of the top wins
     top = _mid(res[0][1:3])
     lead = next(r for r in sorted(res, key=lambda r: -r[0].score) if _mid(r[1:3]) >= top - 2 * EPS)
@@ -496,6 +548,7 @@ def best_move(s, prog, cool_off_used=0, budget=BUDGET, seed=7, depth=DEPTH, a=No
     notes.insert(0, search.rate_note(s, lead[3]) + f" (exact {depth} turns ahead, {lead[4]:.0%} of the paths settled)")
     expanded = sum(1 for st in sv.states.values() if st.key in sv.turns)
     stats = dict(method='endgame', depth=depth, exact_share=lead[4], interval=(lead[1], lead[2]), states=len(sv.states),
+                 lines_cap=sv.lines_cap, build_secs=sv.build_secs,
                  expanded=expanded, covered=sv.covered, leaves=len(sv.leaves), advise_secs=sv.advise_secs, playouts=sum(len(f.vals) for f in sv.leaves.values()),
                  advise_calls=sv.n_advise, apply_calls=sv.n_apply, secs=time.time() - t0)
     return dict(a, best=lead[0], playouts=rows, notes=notes, search=stats, exact=res), rows
