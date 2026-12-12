@@ -10,11 +10,13 @@ class Replay(unittest.TestCase):
     def test_logged_turns_match_model(self):
         verify.LOG = os.devnull
         for name in sorted(os.listdir(FIX)):
+            if not name.endswith('.jsonl'): continue
             v = verify.Verifier()
-            for line in open(os.path.join(FIX, name), encoding='utf-8'):
-                s = json.loads(line)
-                s['fam_effects'] = [tuple(e) for e in s.get('fam_effects', [])]
-                v.feed(s)
+            with open(os.path.join(FIX, name), encoding='utf-8') as f:
+                for line in f:
+                    s = json.loads(line)
+                    s['fam_effects'] = [tuple(e) for e in s.get('fam_effects', [])]
+                    v.feed(s)
             self.assertEqual(v.stats['bad'], 0, name)
             self.assertGreater(v.stats['ok'], 0, name)
 

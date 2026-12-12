@@ -1,4 +1,5 @@
 """Next-shelf chance nodes and spawn-safe batches of seeded showdown playouts."""
+import atexit
 import bisect
 import multiprocessing as mp
 import os
@@ -146,6 +147,17 @@ _capacity = 0
 _lock = threading.Lock()
 _starting = False
 _disabled = False
+_generation = 0
+
+
+def _worker_executable():
+    """Prefer pythonw.exe on Windows so spawned workers never create or flash a console window."""
+    exe = sys.executable
+    if os.name == 'nt' and os.path.basename(exe).lower() == 'python.exe':
+        pw = os.path.join(os.path.dirname(exe), 'pythonw.exe')
+        if os.path.exists(pw):
+            return pw
+    return exe
 
 
 def worker_count():
@@ -173,16 +185,51 @@ def _warm():
     return True
 
 
-def _start(count):
-    global _pool, _capacity, _disabled
+def _start(count, gen):
+    global _pool, _capacity, _disabled, _starting
     pool = None
     try:
-        pool = ProcessPoolExecutor(count, mp_context=mp.get_context('spawn'))
+        ctx = mp.get_context('spawn')
+        if os.name == 'nt':
+            ctx.set_executable(_worker_executable())
+        pool = ProcessPoolExecutor(count, mp_context=ctx)
         for f in [pool.submit(_warm) for _ in range(count)]: f.result()
-        _capacity, _pool = count, pool
+        with _lock:
+            if gen != _generation:
+                stale, pool = pool, None
+            else:
+                _capacity, _pool = count, pool
+                stale = None
+        if stale is not None:
+            stale.shutdown(wait=False, cancel_futures=True)
     except Exception:
-        _disabled = True
+        with _lock:
+            if gen == _generation:
+                _disabled = True
+                _starting = False
         if pool: pool.shutdown(wait=False, cancel_futures=True)
+
+
+def shutdown(wait=False):
+    """Shut down the persistent worker pool (used on exit and before hot-reloading worker code)."""
+    global _pool, _capacity, _starting, _generation
+    with _lock:
+        pool = _pool
+        _pool = None
+        _capacity = 0
+        _starting = False
+        _generation += 1
+    if pool is not None:
+        try:
+            pool.shutdown(wait=wait, cancel_futures=True)
+        except Exception:
+            pass
+
+
+def restart(workers=None):
+    """Recycle the worker pool so spawned workers import updated modules."""
+    shutdown(wait=False)
+    warmup(workers=workers)
 
 
 def warmup(workers=None):
@@ -194,10 +241,14 @@ def warmup(workers=None):
     with _lock:
         if not _starting:
             _starting = True
+            gen = _generation
             try:
-                threading.Thread(target=_start, args=(count,), daemon=True).start()
+                threading.Thread(target=_start, args=(count, gen), daemon=True).start()
             except RuntimeError:
                 _starting = False
+
+
+atexit.register(shutdown)
 
 
 class Runner:

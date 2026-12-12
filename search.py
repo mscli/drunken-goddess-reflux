@@ -42,7 +42,7 @@ def best_move(s, prog, cool_off_used=0, seed=7, **kw):
             if r: return r
     if SEARCH == 'mcts':
         import mcts
-        options = {k: kw[k] for k in ('budget', 'max_budget', 'workers', 'stratify', 'n_max') if k in kw}
+        options = {k: kw[k] for k in ('budget', 'max_budget', 'workers', 'stratify', 'n_max', 'a') if k in kw}
         spent = time.time() - t0   # what the endgame solver used of the decision's time
         options.setdefault('budget', max(0.5, BUDGET - spent))
         options.setdefault('max_budget', max(0.5, mcts.BUDGET_MAX - spent))
@@ -50,10 +50,10 @@ def best_move(s, prog, cool_off_used=0, seed=7, **kw):
     return flat_move(s, prog, cool_off_used, seed=seed, **kw)
 
 
-def flat_move(s, prog, cool_off_used=0, n=40, k=6, budget=2.5, seed=7):
+def flat_move(s, prog, cool_off_used=0, n=40, k=6, budget=2.5, seed=7, a=None):
     """the top k lines of the solver, n playouts each (same random numbers for every line)"""
     s = dict(s, goal=advisor.default_goal(s))
-    a = advisor._advise(dict(s), cool_off_used=cool_off_used, depth=2)
+    a = a or advisor._advise(dict(s), cool_off_used=cool_off_used, depth=2)
     if not a: return None, []
     pool, seen = [], set()
     for l in [a['best']] + sorted(a.get('all', a['alts']), key=lambda l: -l.score):
