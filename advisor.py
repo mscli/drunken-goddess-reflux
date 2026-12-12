@@ -28,6 +28,17 @@ AMARETTO_ID = 160   # the drink Femme's algorithm grabs on sight (DrinkID checke
 # (also the discard order; self-play found Pukey Kiss - it empties your hand - is the first card to let go)
 CARD_KEEP = {1: 0.3, 2: 2.5, 3: 6.0, 4: 4.0, 5: 5.0, 6: 2.0, 7: 1.5, 8: 2.5, 9: 0.0, 10: 0.5}
 
+
+def keep_value(ctx, h, mx=None):
+    """what holding card h is worth (discard order). A card whose lowest requirement you can't reach without
+    busting is dead weight: Bell and Blessing need 10, so at a max of 10 they go before a Check.
+    (Keeping Pukey Kiss over Heaven or Hell / Double-Fist at a low max was tried: 55% -> 51% wins at max <= 15)"""
+    mx = ctx.P['max'] if mx is None else mx
+    base = (h.get('rank_req') or [h.get('req') or 0])[0]
+    if not h.get('req_relative') and ctx.need(base, mx, False) >= mx: return -1.0
+    return CARD_KEEP.get(h['id'], 0.5)
+
+
 # Femme pick defaults; overwritten from DA_Fam_SelectGrassAlgorithm when knowledge.json has it
 ALGO = dict(AmarettoPickChance=1.0, CenterGlassLowDegreePickChance=0.5, CenterGlassDegreeThreshold=1,
             PlayerIntoxicationThreshold=3, FamLimitMargin=5, FamLimitPercentThreshold=0.2)
@@ -264,7 +275,8 @@ def resolve(ctx, mine, fams, kiss=False, my_mult=1.0):
 
 
 # weights of the turn policy's position score; tuned by self-play over whole simulated showdowns (tools/tune.py)
-TUNE = dict(lam_k=0.5, lam_lo=0.5, lam_hi=1.0, edge=6.0, last=40.0, keep=0.0, kiss=0.0, kiss_gap=0.0)
+# lam_hi 1 -> 2 and edge 6 -> 12 (self-play at a max of 8-40, 2800 showdowns): wins 74.1% -> 76.1%, at max <= 15 55% -> 60%
+TUNE = dict(lam_k=0.5, lam_lo=0.5, lam_hi=2.0, edge=12.0, last=40.0, keep=0.0, kiss=0.0, kiss_gap=0.0)
 # while the Goddess Fragment is still needed (goal 'kiss', no Kiss yet this showdown); self-play tuned
 TUNE_KISS = dict(TUNE, edge=0.0, kiss=1.0)   # self-play: 43% -> 65% wins
 
@@ -686,9 +698,16 @@ def _cooled(ctx, levels):
     return c
 
 
+# est.: how often you get the Heaven or Hell face you want by timing the coin (the overlay shows PRESS NOW).
+# In the 24 logged Heaven or Hell turns the face that landed was never the wrong one for the player
+# (15 clearly the wanted one, 9 either way), so the flip is far from a fair coin for a player who times it
+COIN_HIT = 0.9
+
+
 def _merge_coin_flips(lines):
     """Heaven or Hell at every rank is a coin flip: a line that assumes one outcome is merged with its best
-    counterpart for the other outcome into one 50/50 line (never shown as if you chose the result)"""
+    counterpart for the other outcome into one line, weighted COIN_HIT towards the better face (never shown
+    as if you chose the result)"""
     out, groups = [], {}
     for l in lines:
         idx = [i for i, st in enumerate(l.steps) if 'coin flip' in st]
@@ -708,13 +727,14 @@ def _merge_coin_flips(lines):
         m.steps = list(pre) + [flip + ' (coin flip)', 'if Water: ' + ' / '.join(bw.steps[n:]),
                                'if Hellspirytus: ' + ' / '.join(bh.steps[n:])]
         m.take, m.cards, m.est = None, bw.cards, True
-        m.outs = [(o[0] * 0.5,) + tuple(o[1:]) for o in bw.outs] + [(o[0] * 0.5,) + tuple(o[1:]) for o in bh.outs]
-        m.gain = bw.gain
         m.faces = (bw, bh)
         m.fam_counts = bw.fam_counts + bh.fam_counts
         m.want = 'Water' if bw.score >= bh.score else 'Hellspirytus'   # the face to aim for if you can time the coin
+        pw = COIN_HIT if m.want == 'Water' else 1 - COIN_HIT
+        m.outs = [(o[0] * pw,) + tuple(o[1:]) for o in bw.outs] + [(o[0] * (1 - pw),) + tuple(o[1:]) for o in bh.outs]
+        m.gain = bw.gain
         for a in ('ev', 'p_win', 'p_bust', 'score', 'f_gain', 'p_gain'):
-            setattr(m, a, 0.5 * getattr(bw, a) + 0.5 * getattr(bh, a))
+            setattr(m, a, pw * getattr(bw, a) + (1 - pw) * getattr(bh, a))
         out.append(m)
     return out
 

@@ -153,7 +153,9 @@ class TurnRules(unittest.TestCase):
         s['hand'][0].update(rank_req=[1, 2, 3, 4], level=4)
         line = next(l for l in advisor._advise(s, depth=1)['all'] if 8 in l.cards)
         water, hell = line.faces
-        self.assertAlmostEqual(sum(o[0] for o in line.outs[:len(water.outs)]), .5)
+        # a timed coin: the face the line wants lands COIN_HIT of the time (the human never missed it in the log)
+        p_water = advisor.COIN_HIT if line.want == 'Water' else 1 - advisor.COIN_HIT
+        self.assertAlmostEqual(sum(o[0] for o in line.outs[:len(water.outs)]), p_water)
         hell.gain = (5, 0)
         i = len(water.outs)
         forced = mcts._forced(line, line.outs[i], i)

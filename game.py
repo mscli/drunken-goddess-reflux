@@ -105,7 +105,8 @@ class Game:
         return b
 
     def board_score(self, b):
-        """how good a set is for this turn: the solver's best plain take (cards left out to keep playouts fast)"""
+        """how good a set is for this turn: the solver's best plain take (cards left out to keep playouts fast; scoring
+        with the hand was 4x slower for no measured gain)"""
         s = self.s
         a = advisor._advise(dict(s, glasses=b, hand=[], cool_off_used=self.cool_off_used), self.cool_off_used, depth=1)
         return a['best'].score if a else -1e18
@@ -211,9 +212,10 @@ class Game:
         hand = [h for h in hand if h]
         limit = s.get('hand_limit_total') or 0
         if limit and len(hand) > limit:
-            keep = dict(advisor.CARD_KEEP)
-            if s.get('goal') == 'kiss' and not self.kiss_used: keep[9] = 99   # the fragment needs a Kiss
-            hand.sort(key=lambda h: -keep.get(h['id'], 0.5))
+            def keep(h):
+                if h['id'] == 9 and s.get('goal') == 'kiss' and not self.kiss_used: return 99   # the fragment needs a Kiss
+                return advisor.keep_value(ctx, h, pm)
+            hand.sort(key=lambda h: -keep(h))
             reward = math.floor(DISCARD_COINS * (len(hand) - limit) * planner.gain_multiplier(s))
             s['coins'] = min(999, s['coins'] + reward)
             hand = hand[:limit]
