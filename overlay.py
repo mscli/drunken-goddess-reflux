@@ -9,9 +9,9 @@ def log(msg):
     except OSError: pass
 from ue import UE
 import importlib, sys
-import reflect, state as state_mod, advisor, planner, knowledge, verify, routes, souls, json, threading
+import reflect, state as state_mod, advisor, planner, knowledge, verify, routes, souls, modes, json, threading
 State = state_mod.State
-RELOADABLE = ('reflect', 'state', 'knowledge', 'advisor', 'planner', 'souls', 'routes', 'verify')
+RELOADABLE = ('reflect', 'state', 'knowledge', 'modes', 'advisor', 'planner', 'souls', 'routes', 'verify')
 
 ctypes.windll.shcore.SetProcessDpiAwareness(2)
 user32 = ctypes.windll.user32
@@ -262,6 +262,7 @@ def main():
         picking = snap['glasses'] and not any(g['selected_by'] for g in snap['glasses'])
         key = json.dumps([snap.get('rule_offer_open'), snap.get('deck'), snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
                           (bg.get('progress') or {}).get('LastSuggestedFamRule'), state['target'],
+                          (bg.get('progress') or {}).get('bFamInRoom'),
                           json.dumps((bg.get('progress') or {}).get('Search'), default=str),
                           [(g['alc'], g['mult'], g['selected_by'], g.get('loc') and round(g['loc'][0])) for g in snap['glasses']]], default=str)
         track_cool_off(snap)
@@ -283,7 +284,8 @@ def main():
                     prog = bg.get('progress') or {}
                     tgt = state['target']
                     snap = dict(snap, ranks=prog.get('SkillItemRanks') or {}, goal=routes.goal(tgt),
-                                kiss_used=state['kiss_used'])
+                                kiss_used=state['kiss_used'],
+                                hard=modes.is_hard(prog, snap), challenge=modes.is_challenge(prog, snap))
                     adv = advisor.advise(snap, cool_off_used=co) if picking else None
                     lines = advisor.summary(snap, adv)
                     try:
@@ -294,8 +296,8 @@ def main():
                         else: state['offer_line'] = None
                     except Exception:
                         log('planner error:\n' + traceback.format_exc())
-                    if co: lines.append(f"  Cool Off used {co}x this showdown" + (' - never a 3rd!' if co >= 2 else ''))
-                    lines += routes.warnings(prog, tgt, co)
+                    if co: lines.append(f"  Cool Off used {co}x this showdown")
+                    lines += routes.warnings(prog, tgt, co, snap=snap)
                     if snap.get('deck') and len(snap['deck']) == 3:   # shelf before Lock In: Change or Lock In
                         lines = lines[:1] + planner.shelf_advice(snap, prog)
                     elif not snap['glasses']:   # between turns/showdowns: souls on offer and the route
