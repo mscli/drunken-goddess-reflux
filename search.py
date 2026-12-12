@@ -13,8 +13,15 @@ def boards_for(s, prog):
 
 
 def playout_value(g, res):
+    """what a finished simulated showdown is worth for the picked ending route (routes.py goal): 'kiss' a win with
+    a Pukey Kiss, 'overkill' a win 10+ past her max, 'lose' any loss, 'lose_overkill' a loss 10+ past your max"""
     v = {'win': WIN, 'draw': DRAW, 'loss': LOSS}[res]
-    if res == 'win' and g.s.get('goal') == 'kiss' and not g.kiss_win: v = 0.4   # won, but no Goddess Fragment
+    goal, P, F = g.s.get('goal'), g.s['player'], g.s['fam']
+    if res == 'win' and goal == 'kiss' and not g.kiss_win: v = 0.4   # won, but no Goddess Fragment
+    if res == 'win' and goal == 'overkill' and F['cur'] - F['max'] < advisor.OVERKILL_MARGIN: v = 0.4   # a plain win
+    if goal == 'lose': v = {'win': 0.0, 'draw': 0.3, 'loss': 1.0}[res]
+    if goal == 'lose_overkill':   # a plain loss costs a life and the route needs one left; a win just goes on
+        v = 1.0 if res == 'loss' and P['cur'] - P['max'] >= advisor.OVERKILL_MARGIN else {'win': 0.1, 'draw': 0.15, 'loss': 0.2}[res]
     return v - MAX_POINT * g.perm_lost
 
 

@@ -49,5 +49,22 @@ class Playouts(unittest.TestCase):
         self.assertGreater(g.perm_lost, 0)
 
 
+class RouteGoals(unittest.TestCase):
+    def test_playouts_value_the_picked_ending(self):
+        # the live search ranks moves by playout_value, so every route goal must change what a result is worth
+        import search
+        class G: pass
+        def g(goal, pc, pm, fc, fm=78):
+            x = G(); x.s = dict(goal=goal, player=dict(cur=pc, max=pm), fam=dict(cur=fc, max=fm)); x.kiss_win = False; x.perm_lost = 0
+            return x
+        self.assertEqual(search.playout_value(g(None, 5, 20, 80), 'win'), 1.0)
+        self.assertEqual(search.playout_value(g('overkill', 5, 20, 80), 'win'), 0.4)     # 2 past her max
+        self.assertEqual(search.playout_value(g('overkill', 5, 20, 90), 'win'), 1.0)     # 12 past
+        self.assertEqual(search.playout_value(g('lose', 25, 20, 30), 'loss'), 1.0)
+        self.assertEqual(search.playout_value(g('lose', 5, 20, 80), 'win'), 0.0)
+        self.assertEqual(search.playout_value(g('lose_overkill', 25, 20, 30), 'loss'), 0.2)   # 5 past your max
+        self.assertEqual(search.playout_value(g('lose_overkill', 31, 20, 30), 'loss'), 1.0)   # 11 past
+
+
 if __name__ == '__main__':
     unittest.main()
