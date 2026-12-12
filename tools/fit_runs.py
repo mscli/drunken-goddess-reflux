@@ -125,14 +125,9 @@ def simulate(p, target, seed, rows=None, fitted=False):
             if lv == 3 and w == 2: keys |= model.KEYS
             p.update(CurrentLevelWinCount=w+1, OwnedKeyItemIDs=sorted(keys))
         if target == 7: p['PaintingStage'] = model.paintings(p, won, retreat)
-        # Final intoxication approximates accumulated XP when a card removed alcohol.
-        old = p['CurrentPlayerLevel']
-        p['CurrentTotalXP'] += g.s['player']['cur']
-        pl = modes.player_level_for_xp(p['CurrentTotalXP'], modes.is_hard(p))
-        if pl > old:
-            row = modes.PLAYER_LEVELS[pl - 1]
-            p.update(CurrentPlayerLevel=pl, CurrentAlcoholMax=row[3], BaseHandLimit=row[5],
-                     CurrentLP=p['CurrentLP'] + row[6] - modes.PLAYER_LEVELS[old-1][6])
+        # The growth screen awards the showdown's positive intoxication gains (+1 for the bar drink) and applies
+        # each level reached: max, hand limit, starting cards and the lives the table adds.
+        p = modes.gain_xp(p, g.xp + bar, K)
         p.pop('ActiveRoundTotals', None)
         done = model.finished(p, target)
         if done is not None: return int(done)

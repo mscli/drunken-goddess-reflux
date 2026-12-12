@@ -130,7 +130,7 @@ def rule_offer_advice(s, prog, k=None):
     coins = s.get('coins', 0)
     noise = 1.5 * se   # only when the gain beats the playouts' noise, like Change
     # Both branches carry their resulting coin balance to the run forecast.
-    price = 0 if search.runmodel.enabled(prog) else cost * search.coin_worth(coins)
+    price = 0 if search.runmodel.enabled(prog) else -search.runmodel.coin_value(coins, -cost, prog)
     worth = coins >= cost and gain > price + noise
     return dict(name=name, cost=cost, worth=worth, gain=gain,
                 text=(f"Femme offers {name}: pay {cost:g} coins to swap it for another rule" if worth

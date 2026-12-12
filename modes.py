@@ -485,6 +485,128 @@ def xp_to_next_level(total_xp, hard=False, k=None):
     return cur_lv, None, None
 
 
+def level_row(level, k=None):
+    """DT_PlayerLevelStatus row for a player level, clamped to the table."""
+    rows = _level_rows(k)
+    lv = min(max(int(level or 1), rows[0][0]), rows[-1][0])
+    row = next((r for r in rows if r[0] == lv), rows[0])
+    return {'level': row[0], 'alcohol_max': row[3], 'trick_count': row[4], 'hand_limit': row[5], 'lp': row[6]}
+
+
+def effective_xp(total_xp, prog=None, k=None):
+    """GetEffectiveTotalXP (4e07f70): floor(TotalXP * XPMultiplier); the multiplier is 1.0 in Normal and Hard."""
+    mult = hard_modifiers(prog, k=k).get('XPMultiplier', 1.0) if is_hard(prog) else 1.0
+    if not isinstance(mult, (int, float)) or mult != mult or mult <= 0: mult = 1.0
+    return max(0, math.floor(max(0, int(total_xp or 0)) * mult))
+
+
+def apply_level(prog, level, k=None, refill=False):
+    """The level row's stats (4e05ec0): max, starting cards clamp(TrickCount, 0, 5), hand limit and max LP.
+    A level-up after a showdown (4e055e0) adds only the lives the table adds: LP = clamp(LP + max(new max LP - old
+    max LP, 0), 0, new max LP). A new run (refill) sets LP to the row's LP."""
+    row = level_row(level, k)
+    out = dict(prog)
+    old_max = out.get('CurrentMaxLP')
+    if old_max is None: old_max = level_row(out.get('CurrentPlayerLevel') or 1, k)['lp']
+    lp = row['lp'] if refill else max(0, min((out.get('CurrentLP') or 0) + max(row['lp'] - old_max, 0), row['lp']))
+    out.update(CurrentPlayerLevel=row['level'], CurrentAlcoholMax=max(0, min(row['alcohol_max'], MAX_ALCOHOL_MAX)),
+               InitialActiveTrickCount=min(5, max(0, row['trick_count'])), BaseHandLimit=max(0, row['hand_limit']),
+               CurrentMaxLP=row['lp'], CurrentLP=lp)
+    return out
+
+
+def gain_xp(prog, xp, k=None):
+    """AddBattleXP at the growth screen after every showdown, won or lost (4e055e0): TotalXP += the showdown's
+    positive intoxication gains, then each level reached applies its row (apply_level)."""
+    prog = dict(prog or {})
+    if not xp or xp <= 0: return prog
+    hard = is_hard(prog)
+    total = int(prog.get('CurrentTotalXP') or 0) + int(xp)
+    prog['CurrentTotalXP'] = total
+    old = prog.get('CurrentPlayerLevel') or player_level_for_xp(total - int(xp), hard, k)
+    new = player_level_for_xp(effective_xp(total, prog, k), hard, k)
+    return apply_level(prog, new, k) if new > old else prog
+
+
+# ---------- Growth / game-over screen (WB_GameOver): what Retry does ----------
+# Each ending script sets the Retry mode before @ShowGrowthScreen; the Retry button then calls
+# ResetProgressForNewGame (4e10760), which branches on the flags those commands set (PlayerProgress +0x1b0..+0x1c8):
+#   CS_Battle_GameOver (ending 1): no flag -> a new story run (Challenge: SetupChallengeGameOver -> fresh Challenge)
+#   RetryFromSearchOnRetry (endings 2, 3, 4, 5, 7, 8): the search as it was when the ending fired (4e0fd70)
+#   RetryFromLastBattleOnRetry (ending 6): the last showdown from its start (4e0f8b0)
+#   RetryFromPreviousSearchOnRetry (ending 9): the search after the LEVEL 4 round 2 win (4e0f8e0)
+#   ShowGrowthScreenLeftOnly (endings 10, 11): no Retry button, only the title
+# ContinueGame and ContinueToGameLevelOnRetry exist as script commands, but no script or Blueprint uses them.
+RETRY_BY_ENDING = {1: 'new_run', 2: 'search', 3: 'search', 4: 'search', 5: 'search', 6: 'last_battle',
+                   7: 'search', 8: 'search', 9: 'previous_search', 10: 'title', 11: 'title'}
+RETRY_EFFECT = {
+    'new_run': ('a new run from LEVEL 1',
+                'coins, total XP and player level (max, hand limit, starting cards, LP refilled to the level), '
+                'difficulty, One Night count, endings seen, tips, paintings seen',
+                'LEVEL and wins, souls and their bonuses, keys, card ranks, unlocked drinks, permanent max bonus'),
+    'challenge': ('a new Challenge from round 1',
+                  'endings seen and the story save',
+                  'the whole Challenge run: player level 1, 300 coins, no souls, ranks or upgrades'),
+    'search': ('the search where the ending fired',
+               'everything as it was then (souls, keys, coins, ranks, LP), plus the ending',
+               'nothing'),
+    'last_battle': ('the last showdown from its start',
+                    'XP and player level, One Night count, endings; souls, keys, coins and LP as at its start',
+                    'what changed during that showdown'),
+    'previous_search': ('the search after the LEVEL 4 round 2 win (searches refilled)',
+                        'souls, keys and coins as at the round 3 start, XP, endings',
+                        'the round 3 showdown and the final choice'),
+}
+
+
+def last_ending(prog):
+    run = (prog or {}).get('EndingIDsReachedThisRun') or []
+    return run[-1] if run else None
+
+
+def retry_mode(prog):
+    """What the growth screen's Retry button does now: a RETRY_EFFECT key, or 'title' when there is none."""
+    prog = prog or {}
+    ending = last_ending(prog)
+    if ending in (10, 11) or prog.get('bHideRetryButton'): return 'title'
+    if prog.get('bChallengeSlot') or is_challenge(prog): return 'challenge'
+    if prog.get('bRetryFromSearch') and prog.get('bRetrySnapshot'):
+        return 'previous_search' if prog.get('bRetryFromPreviousSearch') else 'search'
+    if prog.get('bRetryFromLastBattle'): return 'last_battle'
+    if prog.get('bRetryFromSearch') is not None: return 'new_run'   # flags read, none set: ResetProgressForNewGame's default
+    return RETRY_BY_ENDING.get(ending, 'new_run')
+
+
+def retry_state(prog, mode, k=None):
+    """Progress after pressing Retry (None for 'title'). new_run keeps exactly what ResetProgressForNewGame restores
+    after its reset (4e10d19..4e11504); the level row is applied with LP refilled (4e05ec0)."""
+    prog = dict(prog or {})
+    for key in ('Search', 'BarDrinkUsed', 'bRetryFromSearch', 'bRetryFromPreviousSearch', 'bRetryFromLastBattle',
+                'bRetrySnapshot', 'GrowthScreen'):
+        prog.pop(key, None)
+    if mode == 'title': return None
+    if mode in ('search', 'last_battle'): return prog
+    if mode == 'previous_search':
+        return dict(prog, CurrentGameLevel=4, CurrentLevelWinCount=2, bFamInRoom=False)
+    k = k if k is not None else knowledge.load()
+    rule = next(iter(((k or {}).get('main_rule') or {}).values()), {})
+    fresh = dict(CurrentLevelWinCount=0, CurrentRound=1, ClearedRound=0, PersistentAlcoholMaxBonus=0,
+                 InitialActiveTrickCountBonus=0, AcquiredSoulCounts={}, OwnedKeyItemIDs=[], EverAcquiredKeyItemIDs=[],
+                 PendingNextRoundSoulIDs=[], CachedPassiveTotals={}, ActiveRoundTotals={}, SkillItemRanks={},
+                 UnlockedDrinks=list(rule.get('InitialUnlockedDrinks') or ['DA_Drink_0010', 'DA_Drink_0020']),
+                 EndingIDsReachedThisRun=[], bFamInRoom=False, LevelAdvanceApproved=False, CurrentRunAlcoholConsumed=0)
+    if mode == 'challenge':
+        out = dict(prog, **fresh, CurrentGameLevel=MAX_GAME_LEVEL, challenge=True, hard=True, Difficulty='Hard',
+                   CurrentCoins=rule.get('ChallengeInitialCoins', INITIAL_COINS_CHALLENGE), CurrentTotalXP=0,
+                   OneNightCount=0)
+        return apply_level(out, 1, k, refill=True)
+    out = dict(prog, **fresh, CurrentGameLevel=1, challenge=False)
+    out['hard'] = is_hard(dict(out, CurrentGameLevel=1))
+    xp = int(out.get('CurrentTotalXP') or 0)
+    level = max(1, min(out.get('CurrentPlayerLevel') or 1, player_level_for_xp(effective_xp(xp, out, k), out['hard'], k)))
+    return apply_level(out, level, k, refill=True)
+
+
 def challenge_skip_options(prog, k=None):
     """Legal, affordable Challenge mode skip options: [(skip_count, cost)]."""
     if not is_challenge(prog):

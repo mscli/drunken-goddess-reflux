@@ -448,12 +448,7 @@ def coin_cost_in_wins(coins, price, prog=None, target=None):
     """Showdown-win units equal to spending `price` coins from stack `coins`."""
     if price <= 0:
         return 0.0
-    if search.runmodel.enabled(prog):
-        return (search.run_value(dict(prog, CurrentCoins=coins), target)
-                - search.run_value(dict(prog, CurrentCoins=max(0, coins-price)), target))
-    # Average marginal coin value before and after spending
-    after = max(0, coins - price)
-    return price * 0.5 * (search.coin_worth(coins) + search.coin_worth(after))
+    return -search.runmodel.coin_value(coins, -price, prog, target)
 
 
 def _is_next_round_only(d):
@@ -502,8 +497,7 @@ def value(d, prog, target=None, k=None, n=24, seed=101, budget=1.2):
             if (ne.get('CoinGainedMultiplier') or 1) > 1:
                 # The multiplier itself only changes income. Price the measured
                 # extra coins once, excluding noise from diverging policies.
-                coins = min(modes.MAX_COINS, base_prog['CurrentCoins'] + max(0, dc))
-                gain = search.run_value(dict(base_prog, CurrentCoins=coins), target) - search.run_value(base_prog, target)
+                gain = search.runmodel.coin_value(base_prog['CurrentCoins'], max(0, dc), base_prog, target)
     elif _is_next_round_only(d):
         # Next-round souls apply only to the immediate next showdown (cleared on win or loss)
         lvl = base_prog.get('CurrentGameLevel') or 3
@@ -512,7 +506,7 @@ def value(d, prog, target=None, k=None, n=24, seed=101, budget=1.2):
         dv, _, _, dc, _ = _sim_paired(base_prog, with_prog, lvl, wins, fmax, target=target, n=n, seed=seed, budget=budget, k=k)
         coins = base_prog.get('CurrentCoins') or 200
         # Miser Soul and other coin multipliers earn value via simulated extra coins gained
-        coin_gain = dc * search.coin_worth(min(modes.MAX_COINS, coins + max(0, int(dc)))) if (ne.get('CoinGainedMultiplier') or 1) > 1 else 0.0
+        coin_gain = search.runmodel.coin_value(coins, max(0, int(dc)), base_prog, target) if (ne.get('CoinGainedMultiplier') or 1) > 1 else 0.0
         gain = dv + coin_gain
     else:
         # Permanent soul: evaluate across representative remaining showdowns in the run
@@ -582,10 +576,8 @@ def bar_drink_advice(prog, target=None, k=None, n=24, seed=203, budget=0.8):
     if search.runmodel.enabled(prog):
         xp_bonus = 0.
         if xp is not None and need == 1:
-            raised = dict(prog, CurrentPlayerLevel=nxt['level'], CurrentAlcoholMax=nxt['alcohol_max'],
-                          InitialActiveTrickCount=nxt['trick_count'],
-                          CurrentLP=prog['CurrentLP'] + max(0, nxt['lp'] - modes.PLAYER_LEVELS[nxt['level']-2][6]))
-            xp_bonus = search.run_value(raised, target) - search.run_value(prog, target)
+            # the +1 XP is awarded with the showdown's own XP; it only matters when it alone reaches the next level
+            xp_bonus = search.run_value(modes.gain_xp(prog, 1, k), target) - search.run_value(prog, target)
     total = dv + xp_bonus
     take = total >= 0.0
     diff_pct = (w1 - w0) * 100
@@ -632,7 +624,7 @@ def challenge_skip_advice(prog, k=None, n=20, seed=307, budget=0.8):
     for skip_n, skip_cost in sorted(opts, reverse=True):
         risk_saved = 1.0 - surv_prob(max(0.01, min(0.99, w_rate)), skip_n, lp)
         # Keep a small reserve for rule swaps unless coins are near cap or survival risk is high
-        price_val = coin_cost_in_wins(coins, skip_cost)
+        price_val = coin_cost_in_wins(coins, skip_cost, prog, 11)
         net = risk_saved - price_val
         if search.runmodel.enabled(prog):
             skipped = dict(prog, CurrentCoins=coins-skip_cost, CurrentLevelWinCount=wins+skip_n)
@@ -712,10 +704,49 @@ def _search_event_lines(prog, target=None):
     return out
 
 
+def retry_targets(prog, target=None, k=None):
+    """[(run_value, ending or None)] after pressing Retry, best first: the picked route and every ending not seen
+    yet (runmodel.finished scores the endings a run cannot repeat as 0 while the run's list is kept)."""
+    mode = modes.retry_mode(prog)
+    state = modes.retry_state(prog, mode, k)
+    if state is None or not search.runmodel.enabled(state): return mode, state, []
+    seen = set(state.get('AchievedEndingIDs') or [])
+    if modes.is_challenge(state):
+        cands = {11}
+    else:   # the Challenge ending is played from the title's Challenge mode, not from a story Retry
+        cands = ({target} | {e for e in routes.ENDINGS if e not in seen}) - {11}
+    out = [(search.run_value(state, e), e) for e in cands]
+    out.sort(key=lambda x: (-x[0], x[1] or 0))
+    return mode, state, out
+
+
+def retry_advice(prog, target=None, k=None):
+    """Lines for the growth screen after an ending (WB_GameOver): what Retry keeps and loses, and which ending the
+    retried run is best placed for (runmodel.run_value of the state Retry restores)."""
+    prog = prog or {}
+    mode, state, ranked = retry_targets(prog, target, k)
+    if mode == 'title':
+        return ['  Growth screen: this ending has no Retry; Title is the only button']
+    what, keeps, loses = modes.RETRY_EFFECT[mode]
+    out = [f'> Retry: {what}', f'  keeps {keeps}', f'  loses {loses}']
+    if not ranked: return out
+    names = dict(routes.picker(prog))
+    label = lambda e: names.get(e, 'run') if e else 'the story'
+    best_v, best = ranked[0]
+    picked = next((v for v, e in ranked if e == target), None)
+    if picked is not None:
+        out.append(f"  {label(target)} after Retry: ~{picked:.0%}")
+    if best != target and best_v > (picked or 0):
+        out.append(f"> then play for {label(best)} (~{best_v:.0%}, F10)")
+    return out
+
+
 def bar_advice(prog, target=None, k=None, n=24):
     """Lines for the bar/restroom search phase: progression, warnings, events, souls, bar drink, and skips."""
     k = k or knowledge.load()
     prog = prog or {}
+    if prog.get('GrowthScreen'):
+        return retry_advice(prog, target, k)
     se = prog.get('Search') or {}
     assign = {str(a): b for a, b in (se.get('assign') or {}).items()}
     spots = se.get('spots') or []

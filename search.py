@@ -43,7 +43,7 @@ def playout_value(g, res):
     if model:
         return model.value(res, g.s['coins'], g.perm_lost, g.kiss_win,
                            F['cur'] - F['max'] >= advisor.OVERKILL_MARGIN,
-                           g.s.get('trip_death_chance', 0))
+                           g.s.get('trip_death_chance', 0), g.xp)
     if res == 'self_destruct': return 1.0 if goal == 'cool_off' else -1.0
     # A retry has zero baseline utility. A run-ending loss costs one win.
     if res == 'loss' and g.s.get('lives') == 0:
@@ -155,11 +155,7 @@ def _runs(s, prog, n, seed, setup=None, budget=2.0, samples=None):
     return tot / k, w / k
 
 
-def coin_worth(coins, prog=None, target=None):
-    if runmodel.enabled(prog): return runmodel.coin_backend(coins, prog, target)
-    # Snapshot-only fallback for replays without a progression state.
-    # near the 999 cap new coins are wasted, so spending is nearly free
-    return 0.00005 if coins >= 900 else 0.0002 if coins >= 600 else 0.0005 if coins >= 300 else 0.001
+coin_worth = runmodel.coin_worth   # the one coin model (runmodel.py)
 
 
 def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11, budget=1.5, with_error=False):
@@ -181,8 +177,8 @@ def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11, budget
             se = math.sqrt(sum((x-gain)**2 for x in diffs)/(m*(m-1))) if m > 1 else 1
             return gain, w_lock, w_new, se
         return gain, w_lock, w_new
-    cw = coin_worth(s.get('coins', 0))
-    gain = (v_new - v_lock) - cost * cw + (bonus_new - bonus_here) * cw
+    coins = s.get('coins', 0)
+    gain = (v_new - v_lock) + runmodel.coin_value(coins, bonus_new - bonus_here - cost, prog)
     return gain, w_lock, w_new
 
 

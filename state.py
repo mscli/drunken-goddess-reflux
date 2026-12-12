@@ -400,6 +400,15 @@ class State:
             and ch_l4_round == (out.get('CurrentLevelWinCount') or 0) + 1
         )
         out['bBarDrinkBonusPending'] = self.flag(sub + 0x668)
+        # Growth-screen Retry mode, set by the ending scripts' *OnRetry commands (4e0f850, 4e0f8b0, 4e0fd70, 4e0f8e0)
+        # and read by ResetProgressForNewGame (4e10760): continue level, last battle, from search, previous search,
+        # the search snapshot, and the Challenge slot
+        out['RetryContinueLevel'] = self.p.i32(prog + 0x1b0)
+        out['bRetryFromLastBattle'] = self.flag(prog + 0x1b4)
+        out['bRetryFromSearch'] = self.flag(prog + 0x1b6)
+        out['bRetryFromPreviousSearch'] = self.flag(prog + 0x1b8)
+        out['bRetrySnapshot'] = bool(self.p.u64(prog + 0x1c8))
+        out['bChallengeSlot'] = self.flag(prog + 0x3f0)
         out['UnlockedDrinks'] = [ref(x) for x in V(prog, P, 'UnlockedDrinks') or []]
         out['UnlockedSkillItems'] = [ref(x) for x in V(prog, P, 'UnlockedSkillItems') or []]
         if self.souls and self._valid(self.souls, 'BCS_SoulSubsystem'):
@@ -417,6 +426,12 @@ class State:
         out['Reroll'] = self.reroll()
         self._index = None
         out['Search'] = self.search()
+        # WB_GameOver is the growth screen. After an ending (GA_MainGameState_GameOver, @ShowGrowthScreen) it has the
+        # Title / Retry choice; after a plain level-up it is bLevelUpOnly. bHideRetryButton: title only.
+        gw = next((o for n, o in (self._index or {}).items() if n.startswith('WB_GameOver_C_')), 0)
+        G = 'BCS_GrowthScreenWidget'
+        out['GrowthScreen'] = bool(gw) and not self.r.value_of(gw, G, 'bLevelUpOnly')
+        out['bHideRetryButton'] = bool(gw) and bool(self.r.value_of(gw, G, 'bHideRetryButton'))
         if out['Search'] and out['Search'].get('bar_drink_used') is not None:
             out['BarDrinkUsed'] = out['Search']['bar_drink_used']
         save = V(prog, P, 'SaveData')

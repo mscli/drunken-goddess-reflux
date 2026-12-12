@@ -409,6 +409,7 @@ class Game:
         _, pc, pm, fc, won, lost = out
         self.turns += 1
         ctx = advisor.Ctx(s)
+        s['_xp'] = s.get('_xp', 0) + self.drink_xp(ctx, line.cards, pc)
         self.perm_lost += line.perm_lost
         if self.s['_forecast']: s['_spent'] = self.perm_lost
         self.cool_off_used += line.cards.count(3)
@@ -490,6 +491,25 @@ class Game:
                 self.rule_left = 1
         s['rule_gauge'], s['rule_overflow'] = self.gauge, self.overflow
         return None
+
+    @property
+    def xp(self):
+        """XP gained in the simulated part of this showdown: its positive intoxication gains (AddRunAlcoholConsumed).
+        Kept in the snapshot, like _spent, so states built from it carry it."""
+        return self.s.get('_xp', 0)
+
+    def drink_xp(self, ctx, cards, pc):
+        """XP from this turn: the cheer adds the whole drink once (DrinkerStatus::Drink), and only a positive delta
+        counts (4da9a90 -> AddRunAlcoholConsumed). Cool Off lowers the intoxication before it; the draw restart's
+        and the reset's SetCurrentAlcohol never count."""
+        cur = ctx.P['cur']
+        if 3 in cards:
+            h = next((h for h in self.s['hand'] if h['id'] == 3), None)
+            c = ctx
+            for _ in range(cards.count(3)):
+                c = advisor._cooled(c, ((ctx.level(h, c.P['cur'], c.P['max']) if h else 0) or 1,))
+            cur = c.P['cur']
+        return max(0, pc - cur)
 
     def reset_hand(self, hand, line):
         hand = sim.randomize_hand(hand, self.s, self.prog, self.rng)

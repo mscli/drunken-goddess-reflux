@@ -308,7 +308,8 @@ def compute_advice(snap, prog, target=None, cool_off_used=0, kiss_used=False, on
     - Stage 2 ('final'): playout-refined MCTS/endgame move, rule-offer verdict, or paired-playout discard search
     Returns (adv, lines, offer_line)."""
     prog = prog or {}
-    picking = bool(snap.get('glasses') and not any(g.get('selected_by') for g in snap['glasses']))
+    growth = bool(prog.get('GrowthScreen'))   # the Title / Retry screen after an ending: no move to search
+    picking = bool(snap.get('glasses') and not any(g.get('selected_by') for g in snap['glasses'])) and not growth
     work_snap = dict(snap, ranks=prog.get('SkillItemRanks') or {}, goal=routes.goal(target, prog), route=target,
                      kiss_used=kiss_used, hard=modes.is_hard(prog, snap), challenge=modes.is_challenge(prog, snap))
     old_prog, advisor.PROGRESS = advisor.PROGRESS, prog
@@ -324,7 +325,7 @@ def compute_advice(snap, prog, target=None, cool_off_used=0, kiss_used=False, on
                     lines = lines[:1] + [f'  shelf {vals}: weighing Change against Lock In...']
                 else:
                     lines = lines[:1] + planner.shelf_advice(work_snap, prog)
-            elif not work_snap.get('glasses'):   # between turns/showdowns: souls on offer and the route
+            elif not work_snap.get('glasses') or growth:   # between showdowns, or the Retry screen
                 lines = routes.warnings(prog, target) + bar_lines(prog, target, cool_off_used, log_search_fn)
             elif target:
                 lines.append(f"  route: {dict(routes.picker(prog)).get(target)} (F10)")
@@ -542,6 +543,7 @@ def main():
         key = json.dumps([snap.get('rule_offer_open'), snap.get('deck'), snap['turn'], snap['player'], snap['fam'], snap['hand'], snap['coins'], snap['fam_effects'],
                           snap.get('offer'), state['target'],
                           (bg.get('progress') or {}).get('bFamInRoom'),
+                          (bg.get('progress') or {}).get('GrowthScreen'),
                           json.dumps((bg.get('progress') or {}).get('Search'), default=str),
                           [(g['alc'], g['mult'], g['selected_by'], g.get('loc') and round(g['loc'][0])) for g in snap['glasses']]], default=str)
         track_cool_off(snap)

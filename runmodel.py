@@ -12,6 +12,10 @@ def finished(p, target):
     """Assume the player takes available doors, paintings and final choices for the route."""
     level, w = p['CurrentGameLevel'], p['CurrentLevelWinCount']
     keys = p.get('OwnedKeyItemIDs') or ()
+    # Once reached in a run, these are not offered again before a new run: the third One Night needs
+    # !EndingReachedThisRun(2) (CS_EVENT_090_00), the door and close-Hell choices !EndingReachedThisRun(3 / 4 / 8)
+    # (CS_EVENT_120_00). A Retry from the search keeps the run's list.
+    if target in (2, 3, 4, 8) and target in (p.get('EndingIDsReachedThisRun') or ()): return False
     if target == 2 and p.get('OneNightCount', 0) >= 3: return True
     if target == 7:
         if 7 in (p.get('AchievedEndingIDs') or ()): return False
@@ -167,6 +171,9 @@ class Forecast:
         self.bonus = game.main_rule('OverkillCoinPerAlcohol', 5)
         self.curves = {}
         self.beta = WEIGHTS[group(self.route)]
+        # XP already counted this showdown (CurrentRunAlcoholConsumed) is awarded at the growth screen with the rest
+        self.xp0 = (p.get('CurrentTotalXP') or 0) + (p.get('CurrentRunAlcoholConsumed') or 0)
+        self.level0 = p.get('CurrentPlayerLevel') or 1
         # Keep the one-turn rollout policy fixed when fitting its completion
         # probability. Search always judges the resulting endpoint with this
         # forecast, even when the rollout uses a different local policy.
@@ -180,15 +187,23 @@ class Forecast:
         else:
             self.policy = self
 
-    def curve(self, result, kiss, overkill):
+    def levels(self, xp):
+        """Player levels the growth screen adds after this showdown for xp more intoxication gained in it."""
+        if xp <= 0 or self.p.get('CurrentTotalXP') is None: return 0
+        p = self.p
+        return max(0, modes.player_level_for_xp(modes.effective_xp(self.xp0 + xp, p), modes.is_hard(p)) - self.level0)
+
+    def curve(self, result, kiss, overkill, gained=0):
         q = after(self.p, self.route, result, kiss, overkill)
         if isinstance(q, float): return q
+        if gained and result != 'draw':
+            q = modes.apply_level(q, (q.get('CurrentPlayerLevel') or 1) + gained)
         x = route_features(q, self.route)
         intercept = sum(self.beta[i]*x[i] for i in range(len(x)) if i not in (1, 2, 4))
         return intercept, modes.player_alcohol_max(q)
 
-    def value(self, result, coins, lost=0, kiss=False, overkill=False, trip=0):
-        key = result, kiss, overkill
+    def value(self, result, coins, lost=0, kiss=False, overkill=False, trip=0, xp=0):
+        key = result, kiss, overkill, self.levels(xp) if xp else 0
         curve = self.curves.get(key)
         if curve is None:
             curve = self.curves[key] = self.curve(*key)
@@ -246,21 +261,39 @@ def for_state(s, p):
     return forecast(p, target)
 
 
+# ---------- the one coin model ----------
+# Coins are valued by what they do to the run forecast: every price, payout, soul, skip, swap and Change compares
+# run_value with and without the coins. Only a snapshot without a run state (replays, partial tests) falls back to
+# the per-coin table below, in showdown-win units.
+FALLBACK_COIN_WORTH = ((900, 0.00005), (600, 0.0002), (300, 0.0005), (0, 0.001))   # near the 999 cap coins are wasted
+
+
 def coin_backend(coins, prog, target=None, k=None):
-    """Marginal probability per coin for economy.set_backend."""
+    """Marginal run probability per coin at this balance (the derivative of run_value in coins)."""
     p = dict(prog or {}, CurrentCoins=coins)
     v = run_value(p, target)
     b = WEIGHTS[group(objective(p, target))][4]
     return v * (1 - v) * b / (50 + coins)
 
 
-# The shared economy module can be installed independently of the solver.
-try:
-    import economy
-except ModuleNotFoundError as e:
-    if e.name != 'economy': raise
-else:
-    economy.set_backend(coin_backend)
+def coin_worth(coins, prog=None, target=None):
+    """Value of one more coin at this balance: run probability, or win units without a run state."""
+    if enabled(prog): return coin_backend(coins, prog, target)
+    return next(w for floor, w in FALLBACK_COIN_WORTH if coins >= floor)
+
+
+def coin_value(coins, delta, prog=None, target=None):
+    """Value of changing the balance from coins by delta (negative = spending), capped to 0..999 like the game.
+    Run probability with a run state, else the fallback table integrated coin by coin (showdown-win units)."""
+    new = min(modes.MAX_COINS, max(0, coins + delta))
+    if new == coins: return 0.0
+    if enabled(prog):
+        return run_value(dict(prog, CurrentCoins=new), target) - run_value(dict(prog, CurrentCoins=coins), target)
+    lo, hi = sorted((coins, new))
+    total, edges = 0.0, sorted({lo, hi} | {f for f, _ in FALLBACK_COIN_WORTH if lo < f < hi})
+    for a, b in zip(edges, edges[1:]):
+        total += (b - a) * coin_worth(a)
+    return total if new > coins else -total
 
 
 def max_point_value(prog, route=None, **options):
@@ -284,15 +317,16 @@ def outcome(ctx, pc, pm, fc, cards):
         reward = f.mult * (fc + pc) + (f.bonus * margin if margin >= advisor.OVERKILL_MARGIN else 0)
         coins = min(modes.MAX_COINS, coins + math.floor(reward * planner.gain_multiplier(ctx.s)))
     trip = advisor.trip_death_chance(f.p) if result == 'loss' and pc-pm >= advisor.OVERKILL_MARGIN else 0
+    xp = max(0, pc - ctx.P['cur'])   # this turn's drink (the line's context is after its Cool Offs)
     if result == 'draw':
         # The next decision is a fresh showdown. Use the same leaf estimate
         # as nonterminal boards, with the restarted counters and retained max.
         chance = min(1., max(0., (400 + advisor.leaf(ctx, 0, pm, 0)) / 600))
-        win = f.value('win', coins, ctx.spent + ctx.perm_lost)
-        retry = f.value('loss', coins, ctx.spent + ctx.perm_lost)
+        win = f.value('win', coins, ctx.spent + ctx.perm_lost, xp=xp)
+        retry = f.value('loss', coins, ctx.spent + ctx.perm_lost, xp=xp)
         return (retry + chance*(win-retry) - ctx.low)*ctx.scale - 400
     v = f.value(result, coins, ctx.spent + ctx.perm_lost, ctx.kiss_used or 9 in cards,
-                margin >= advisor.OVERKILL_MARGIN, trip)
+                margin >= advisor.OVERKILL_MARGIN, trip, xp)
     return (v - ctx.low) * ctx.scale - 400
 
 
