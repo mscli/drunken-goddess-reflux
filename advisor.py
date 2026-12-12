@@ -34,6 +34,7 @@ def keep_value(ctx, h, mx=None):
     busting is dead weight: Bell and Blessing need 10, so at a max of 10 they go before a Check.
     (Keeping Pukey Kiss over Heaven or Hell / Double-Fist at a low max was tried: 55% -> 51% wins at max <= 15)"""
     mx = ctx.P['max'] if mx is None else mx
+    if ctx.goal == 'cool_off' and h['id'] == 3: return 99
     base = (h.get('rank_req') or [h.get('req') or 0])[0]
     if not h.get('req_relative') and ctx.need(base, mx, False) >= mx: return -1.0
     return CARD_KEEP.get(h['id'], 0.5)
@@ -170,11 +171,20 @@ def hard_mult(s, key):
     return _HARD_MODS.get(key, 1)
 
 
+def self_destruct_pending(s, mx):
+    """The glass-select script checks the current showdown limit before either drink."""
+    if mx > 0 or s.get('demo'): return False
+    rule = next((r for r in (K or {}).get('main_rule', {}).values() if 'SelfDestructTrick' in r), None)
+    return rule is None or bool(rule['SelfDestructTrick'])
+
+
 class Ctx:
     def __init__(self, s, extra_req=0):
         self.s = s
         P, F = s['player'], s['fam']
         self.P, self.F = P, F
+        self.self_destruct = self_destruct_pending(s, P['max'])
+        self.lives = s['lives'] if 'lives' in s else (live_progress() or {}).get('CurrentLP')
         fe = s.get('fam_effects')
         fb = F.get('buffs')
         if fe:
@@ -231,7 +241,7 @@ class Ctx:
         pb = P.get('buffs')
         self.p_off = sum(b['value'] for b in pb if is_offset(b)) if pb else 0
         self.f_off = sum(b['value'] for b in fb if is_offset(b)) if fb else 0
-        self.perm_lost = 0
+        self.perm_lost = self.perm_cost = 0
         self.livers = ()
         self.hand_ids = ()
         self._leaf_cache = {}
@@ -446,9 +456,27 @@ def trip_death_chance(prog=None):
     return after if seen else base
 
 
+def _loss_value(ctx, margin):
+    # A retry costs a life. At zero LP the loss ends the run instead.
+    over = margin >= OVERKILL_MARGIN
+    if ctx.goal == 'lose': v = 300
+    elif ctx.lives == 0: return -700
+    elif ctx.goal == 'lose_overkill' and over: return 300
+    else: v = -400
+    return v - 300 * trip_death_chance() if over and ctx.lives != 0 else v
+
+
+def _cool_progress(ctx, pc, pm, won, cards):
+    v = 25 * ctx.perm_lost
+    if not won and not ctx.cont and 3 in ctx.hand_ids and 3 not in cards:
+        v += 60 * (pc >= ctx.need(2, pm, False))
+    return v
+
+
 def value(ctx, outs, cards=(), gain=(), livers=None):
     ev = 0.0; pw = pl = 0.0
     g = ctx.goal
+    if ctx.self_destruct: return (1000 if g == 'cool_off' else -1000), 0.0, 0.0
     if livers is None: livers = ctx.livers
     f_max = ctx.F['max']
     f_needed = ctx._f_needed
@@ -465,22 +493,21 @@ def value(ctx, outs, cards=(), gain=(), livers=None):
         elif lost and fc >= f_max:
             v = -60   # both bust in the same turn: the game calls it a draw (GA_MainGameState_BustBoth -> CS_Battle_Draw)
         elif lost:
-            v = -400
-            # busting 10+ past your max can end the run on the way out (TripDeath: 50%, 5% once seen; game data)
-            if pc - pm >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
-            if g == 'lose' or (g == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
+            v = _loss_value(ctx, pc - pm)
         elif cont: v = cont(pc, pm, fc, cards, gain, livers if not has9 else ())   # a Kiss drops queued Livers
         else:
             lk = (pc, pm, fc, has9, has7)
             v = leaf_cache.get(lk)
             if v is None:
                 v = leaf_cache[lk] = leaf(ctx, pc, pm, fc, cards)
+        if g == 'cool_off' and not lost: v += _cool_progress(ctx, pc, pm, won, cards)
         ev += prob * v; pw += prob * won; pl += prob * lost
     return ev, pw, pl
 
 
 def _resolve_ev(ctx, mine, fams, kiss, my_mult, has9, has7, cards_t, scale=1.0, ev=0.0):
     """combined resolve + depth-1 EV without allocating outcome tuples"""
+    if ctx.self_destruct: return ev + scale * value(ctx, ())[0]
     P, F = ctx.P, ctx.F
     p_cur, p_max = P['cur'], P['max']
     f_cur, f_max = F['cur'], F['max']
@@ -551,14 +578,13 @@ def _resolve_ev(ctx, mine, fams, kiss, my_mult, has9, has7, cards_t, scale=1.0, 
         elif lost and fc >= f_max:
             v = -60
         elif lost:
-            v = -400
-            if pc - pm >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
-            if goal == 'lose' or (goal == 'lose_overkill' and pc - pm >= OVERKILL_MARGIN): v = 300
+            v = _loss_value(ctx, pc - pm)
         else:
             lk = (pc, pm, fc, has9, has7)
             v = leaf_cache.get(lk)
             if v is None:
                 v = leaf_cache[lk] = leaf(ctx, pc, pm, fc, cards_t)
+        if goal == 'cool_off' and not lost: v += _cool_progress(ctx, pc, pm, fc >= f_max, cards_t)
         ev += (prob * scale if use_scale else prob) * v
     return ev
 
@@ -585,11 +611,12 @@ def _calc_score(ev, cards, ctx):
             for c in cards:
                 if c in rest: rest.remove(c)
             keep += sum(CARD_KEEP.get(c, 0.5) for c in rest)
-    return ev - tk * keep - 0.02 * ctx.trick_cost * len(cards) - PERM_MAX_COST * ctx.perm_lost
+    return ev - tk * keep - 0.02 * ctx.trick_cost * len(cards) - ctx.perm_cost
 
 
 def plain_board_score(ctx, glasses):
     """fast best plain-take score for a candidate board (hand=[] and depth=1)"""
+    if ctx.self_destruct: return _calc_score(value(ctx, ())[0], (), ctx)
     n = len(glasses)
     if n < 2: return -1e18
     if n == 3 and glasses[0].get('loc') and glasses[1].get('loc') and glasses[2].get('loc') \
@@ -639,17 +666,16 @@ def plain_board_score(ctx, glasses):
                     elif lost and fc >= f_max:
                         v = -60
                     elif lost:
-                        v = -400
-                        if pc - p_max >= OVERKILL_MARGIN: v -= 300 * trip_death_chance()
-                        if goal == 'lose' or (goal == 'lose_overkill' and pc - p_max >= OVERKILL_MARGIN): v = 300
+                        v = _loss_value(ctx, pc - p_max)
                     else:
                         lk = (pc, p_max, fc, False, False)
                         v = leaf_cache.get(lk)
                         if v is None:
                             v = leaf_cache[lk] = leaf(ctx, pc, p_max, fc, ())
+                    if goal == 'cool_off' and not lost: v += _cool_progress(ctx, pc, p_max, fc >= f_max, ())
                     ev += 0.5 * v
                 if ev > best: best = ev
-            res = best - PERM_MAX_COST * ctx.perm_lost
+            res = best - ctx.perm_cost
             bc[bk] = res
             return res
         G = (dict(g0, pos=0, abv=a0), dict(g1, pos=1, abv=a1), dict(g2, pos=2, abv=a2))
@@ -659,7 +685,7 @@ def plain_board_score(ctx, glasses):
                       (G[2], ((0.5, (G[0],)), (0.5, (G[1],))))):
             sc = _resolve_ev(ctx, (g,), fm, False, 1.0, False, False, ())
             if sc > best: best = sc
-        res = best - PERM_MAX_COST * ctx.perm_lost
+        res = best - ctx.perm_cost
         bc[bk] = res
         return res
     else:
@@ -674,7 +700,7 @@ def plain_board_score(ctx, glasses):
         fm = [(p, (x,)) for p, x in fam_pick(ctx, G, mg)]
         sc = _resolve_ev(ctx, mg, fm, False, 1.0, False, False, ())
         if sc > best: best = sc
-    return best - PERM_MAX_COST * ctx.perm_lost
+    return best - ctx.perm_cost
 
 
 # ---------- enumeration ----------
@@ -768,6 +794,7 @@ class Line:
 
     def __init__(self, steps, outs, take, cards, ctx, est=False, mine=(), level=1):
         self.steps, self.take, self.cards, self.est = steps, take, cards, est
+        self.self_destruct = ctx.self_destruct
         self.perm_lost = ctx.perm_lost
         # Doping (AddDrawCardByAlcoh, read from its Blueprint) queues one Demon's Liver of its level for every glass
         # in the turn's drink history: two with Double-Fist, none after Breakthrough
@@ -818,10 +845,12 @@ def _build_outs(rec):
 
 
 def _build_line(rec):
+    if rec[1].self_destruct: return rec[2]
     sc, ctx, take, cards, mine, kind, _, level = rec
     outs = _build_outs(rec)
     m = Line.__new__(Line)
     m.steps, m.outs, m.take, m.cards, m.est, m.score = (), outs, take, cards, False, sc
+    m.self_destruct = ctx.self_destruct
     m.perm_lost = ctx.perm_lost
     m.livers = tuple(lv for lv in ctx.livers for _ in mine) if ctx.livers else ()   # one per glass, as Line
     m.drank = len(mine)
@@ -838,6 +867,16 @@ def _build_line(rec):
 
 def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
     """all ways to end the turn from board G; have = {card_id: [levels]} still playable"""
+    if ctx.self_destruct:
+        steps = list(pre_steps) or ['Wait for glass selection']
+        steps[-1] += ' (max 0 ends the run before drinking)'
+        out = (1.0, ctx.P['cur'], ctx.P['max'], ctx.F['cur'], False, False)
+        line = Line(steps, [out], None, pre_cards, ctx, est)
+        if best_box is None: return [line]
+        old = best_box[0]
+        if old is None or line.score > old[0] or (line.score == old[0] and len(pre_cards) < len(old[3])):
+            best_box[0] = (line.score, ctx, line, pre_cards)
+        return
     nG = len(G)
     has9 = 9 in have
     lvl9 = max(have[9]) if has9 else 0
@@ -850,7 +889,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
     if best_box is not None:
         tk = TUNE['keep']
         tc = ctx.trick_cost
-        perm_pen = PERM_MAX_COST * ctx.perm_lost
+        perm_pen = ctx.perm_cost
         pre_t = tuple(pre_cards) if pre_cards else ()
         tc_pre = 0.02 * tc * len(pre_cards)
         tc_plus1 = 0.02 * tc * (len(pre_cards) + 1)
@@ -876,18 +915,18 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
             mg = (g,)
             ev = _resolve_ev(ctx, mg, fm, False, 1.0, has9_pre, has7_pre, pre_t)
             sc = ((ev - tc_pre) - perm_pen) if not tk else _calc_score(ev, pre_cards, ctx)
-            if cur_best is None or sc > best_sc:
+            if cur_best is None or sc > best_sc or (sc == best_sc and ctx.goal == 'cool_off' and len(pre_cards) < len(cur_best[3])):
                 best_sc = sc; cur_best = (sc, ctx, g['pos'], pre_cards, mg, 0, fm, 1)
             if has9:
                 ev9 = _resolve_ev(ctx, mg, fm, True, 1.0, True, has7_pre, pre_t + (9,))
                 sc9 = ((ev9 - tc_plus1) - perm_pen) if not tk else _calc_score(ev9, pre_cards + [9], ctx)
-                if sc9 > best_sc:
+                if sc9 > best_sc or (sc9 == best_sc and ctx.goal == 'cool_off' and len(pre_cards) + 1 < len(cur_best[3])):
                     best_sc = sc9; cur_best = (sc9, ctx, g['pos'], pre_cards + [9], mg, 1, fm, lvl9)
             if has5 and len(rem) >= 2:
                 fams = [(omf5, rem)] + [(fail5 * p, x) for p, x in fm]
                 ev5 = _resolve_ev(ctx, mg, fams, False, 1.0, has9_pre, has7_pre, pre_t + (5,))
                 sc5 = ((ev5 - tc_plus1) - perm_pen) if not tk else _calc_score(ev5, pre_cards + [5], ctx)
-                if sc5 > best_sc:
+                if sc5 > best_sc or (sc5 == best_sc and ctx.goal == 'cool_off' and len(pre_cards) + 1 < len(cur_best[3])):
                     best_sc = sc5; cur_best = (sc5, ctx, g['pos'], pre_cards + [5], mg, 0, fams, 1)
         if 2 in have and nG >= 3:
             half, cut = double_fist_halving(max(have[2]))
@@ -905,7 +944,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
                 if half:
                     ev2 = _resolve_ev(ctx, mine, fm, False, cut, has9_pre, has7_pre, c2_t, half, ev2)
                 sc2 = ((ev2 - tc_plus1) - perm_pen) if not tk else _calc_score(ev2, pre_cards + [2], ctx)
-                if sc2 > best_sc:
+                if sc2 > best_sc or (sc2 == best_sc and ctx.goal == 'cool_off' and len(pre_cards) + 1 < len(cur_best[3])):
                     best_sc = sc2; cur_best = (sc2, ctx, None, pre_cards + [2], mine, 2, (fm, omh, half, cut), 1)
         if 6 in have and nG >= 3:
             lvl6 = max(have[6])
@@ -918,7 +957,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
                 for p, f in fp:
                     ev6 = _resolve_ev(ctx, (), ((1.0, (f,)),), False, 1.0, has9_pre, has7_pre, c6_t, p, ev6)
                 sc6 = ((ev6 - tc_plus1) - perm_pen) if not tk else _calc_score(ev6, pre_cards + [6], ctx)
-                if sc6 > best_sc:
+                if sc6 > best_sc or (sc6 == best_sc and ctx.goal == 'cool_off' and len(pre_cards) + 1 < len(cur_best[3])):
                     best_sc = sc6; cur_best = (sc6, ctx, None, pre_cards + [6], (), 3, fp, lvl6)
         best_box[0] = cur_best
         return None
@@ -996,6 +1035,8 @@ def default_goal(s):
     goal = s.get('goal')
     if goal == 'kiss' and owned_raw and 'KEY_GODDESS_FRAGMENT' in owned_raw:
         return None   # the route's Pukey Kiss win is done once you hold the Goddess Fragment
+    if goal == 'lose_overkill' and s.get('lives', (pr or {}).get('CurrentLP')) == 0: return None
+    if goal == 'overkill' and s.get('game_level') and s['game_level'] not in (3, 4): return None
     if goal: return goal
     _sync_cache()
     lvl = (pr.get('CurrentGameLevel') if pr else None) or s.get('game_level')
@@ -1010,7 +1051,11 @@ def default_goal(s):
     return None
 
 
-GOAL_TEXT = {'kiss': 'Goal: win a showdown in which you play Pukey Kiss (any turn) - Goddess Fragment, Level 3 needs it'}
+GOAL_TEXT = {'kiss': 'Goal: win a showdown in which you play Pukey Kiss (any turn) - Goddess Fragment, Level 3 needs it',
+             'cool_off': 'Goal: use Cool Off to reach max 0 before drinking',
+             'lose': 'Goal: lose until LP is 0, then lose again',
+             'lose_overkill': 'Goal: lose by 10+ over your max with LP remaining',
+             'overkill': 'Goal: win by 10+ over her max'}
 
 
 PLAYOUTS = True   # judge the top moves by whole simulated showdowns (search.py)
@@ -1024,8 +1069,8 @@ def advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
     if depth >= 2 and PLAYOUTS and not extra_req:
         try:
             _fresh(('game', 'search', 'sim', 'mcts', 'endgame'))
-            import search, state
-            prog = getattr(state, 'LAST_PROGRESS', None) or {}
+            import search
+            prog = live_progress() or {}
             a, res = search.best_move(s, prog, cool_off_used=cool_off_used)
             if a: return a
         except Exception:
@@ -1101,6 +1146,7 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
             lst = have.get(cid)
             if lst is None: have[cid] = [lvl]
             else: lst.append(lvl)
+    if ctx.self_destruct: have = {}
     if depth > 1:
         ctx.cont = _continuation(s, ctx, hand, coins, cool_off_used)
 
@@ -1160,6 +1206,7 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
     np_cache = {}
 
     def now_playable(c, used):
+        if c.self_destruct: return {}
         # cards are checked against your intoxication at the moment you play them (Cool Off lowers it)
         pcur, pmax = c.P['cur'], c.P['max']
         u_key = used if (lock_first or len(used) == 1 or used[0] <= used[1]) else (used[1], used[0])
@@ -1229,14 +1276,19 @@ def _advise(s, cool_off_used=0, extra_req=0, depth=2, fast=False):
             c2 = after(c1, cid2, hv1)
             hv2 = now_playable(c2, (cid, cid2))
             lines += finishers(c2, G3, hv2, [txt, txt2], [cid, cid2])
+    if ctx.goal == 'cool_off': lines.sort(key=lambda l: len(l.cards))
     lines.sort(key=lambda l: -l.score)
     best = lines[0]
+    return dict(best=best, alts=lines[1:4], all=lines, notes=move_notes(ctx, best), ctx=ctx, glasses=G, n_lines=len(lines))
+
+
+def move_notes(ctx, best):
     notes = []
     if best.p_bust > 0.001: notes.append(f"! {best.p_bust:.0%} chance you bust")
     if best.p_win > 0.001: notes.append(f"{best.p_win:.0%} chance this finishes her")
     if ctx.trick_cost and best.cards: notes.append(f"costs {fmt(ctx.trick_cost * len(best.cards))} coins (Trick Tax)")
     if ctx.last_call: notes.append(f"Last Call: she must reach {ctx.fam_needed()}")
-    return dict(best=best, alts=lines[1:4], all=lines, notes=notes, ctx=ctx, glasses=G, n_lines=len(lines))
+    return notes
 
 
 def playable(ctx, hand, cur, mx, coins):
@@ -1382,7 +1434,9 @@ def _cooled(ctx, levels):
     d_cur, d_max = delta
     c = Ctx.__new__(Ctx); c.__dict__.update(ctx.__dict__)
     c.P = dict(ctx.P, cur=max(0, ctx.P['cur'] + d_cur), max=max(0, ctx.P['max'] + d_max))
-    c.perm_lost = ctx.perm_lost - d_max   # permanent: counted against the line (PERM_MAX_COST)
+    c.self_destruct = self_destruct_pending(c.s, c.P['max'])
+    c.perm_lost = ctx.perm_lost - d_max
+    c.perm_cost = 0 if ctx.goal == 'cool_off' else PERM_MAX_COST * c.perm_lost
     return c
 
 

@@ -314,7 +314,7 @@ def _build_start_snap(prog, lvl, wins, fam_max, target=None, bar_drink=False, k=
     prog_lv = dict(prog, CurrentGameLevel=lvl, CurrentLevelWinCount=wins)
     p_max = modes.player_alcohol_max(prog_lv, include_pending=False)
     cur = 1 if bar_drink else 0
-    goal = routes.goal(target)
+    goal = routes.goal(target, prog_lv)
     if goal == 'kiss' and 'KEY_GODDESS_FRAGMENT' in (prog_lv.get('OwnedKeyItemIDs') or []):
         goal = None
     if goal is None and not modes.is_challenge(prog_lv) and lvl == 3:

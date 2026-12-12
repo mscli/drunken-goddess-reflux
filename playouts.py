@@ -108,7 +108,7 @@ class Decision:
             g.first = board
             result = g.play()
             value += weight * search.playout_value(g, result)
-            wins += weight * (result == 'win')
+            wins += weight * search.goal_hit(g, result)
         return value, wins, len(parts)
 
 

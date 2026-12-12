@@ -219,7 +219,7 @@ def main():
                 f.write(json.dumps({'t': round(time.time(), 2), **snap}, default=str) + '\n')
 
     def track_cool_off(snap):
-        # count Cool Off uses this showdown (a 3rd use is a bad end); reset when a new showdown starts
+        # Usage is informational. The ending check reads showdown max.
         rk = (snap['game_level'], snap['round'])
         if state.get('co_round') != rk: state['co_round'], state['cool_off'] = rk, 0
         ids = sorted(h['id'] for h in snap['hand'])
@@ -283,7 +283,7 @@ def main():
                 try:
                     prog = bg.get('progress') or {}
                     tgt = state['target']
-                    snap = dict(snap, ranks=prog.get('SkillItemRanks') or {}, goal=routes.goal(tgt),
+                    snap = dict(snap, ranks=prog.get('SkillItemRanks') or {}, goal=routes.goal(tgt, prog),
                                 kiss_used=state['kiss_used'],
                                 hard=modes.is_hard(prog, snap), challenge=modes.is_challenge(prog, snap))
                     adv = advisor.advise(snap, cool_off_used=co) if picking else None
@@ -296,12 +296,11 @@ def main():
                         else: state['offer_line'] = None
                     except Exception:
                         log('planner error:\n' + traceback.format_exc())
-                    if co: lines.append(f"  Cool Off used {co}x this showdown")
-                    lines += routes.warnings(prog, tgt, co, snap=snap)
+                    if adv: lines[1:1] = routes.warnings(prog, tgt, adv)
                     if snap.get('deck') and len(snap['deck']) == 3:   # shelf before Lock In: Change or Lock In
                         lines = lines[:1] + planner.shelf_advice(snap, prog)
                     elif not snap['glasses']:   # between turns/showdowns: souls on offer and the route
-                        lines = routes.warnings(prog, tgt, co) + bar_lines(prog, tgt, co)
+                        lines = routes.warnings(prog, tgt) + bar_lines(prog, tgt, co)
                     elif tgt:
                         lines.append(f"  route: {dict(routes.picker(prog)).get(tgt)} (F10)")
                     if state.get('offer_line'): lines.append(state['offer_line'])

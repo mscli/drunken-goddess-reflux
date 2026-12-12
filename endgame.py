@@ -93,11 +93,11 @@ class Leaf:
 
     def interval(self):
         n = len(self.vals)
-        if not n: return 0.0, 1.0
+        if not n: return -1.0, 1.0
         m = sum(self.vals) / n
         var = (sum((v - m) ** 2 for v in self.vals) + PRIOR_N * PRIOR_VAR) / (n - 1 + PRIOR_N)
         h = Z * math.sqrt(var / n)
-        return max(0.0, m - h), min(1.0, m + h)
+        return max(-1.0, m - h), min(1.0, m + h)
 
     def win(self):
         return self.wins / len(self.vals) if self.vals else 0.5
@@ -183,7 +183,7 @@ class Solver:
             self.n_apply += 1
             res = g.apply(forced)
             if res:
-                terms.append((o[0], (search.playout_value(g, res), 1.0 if res == 'win' else 0.0)))
+                terms.append((o[0], (search.playout_value(g, res), float(search.goal_hit(g, res)))))
                 continue
             if depth == 0:
                 for share, board in variants or [(1.0, None)]:
@@ -225,7 +225,7 @@ class Solver:
                         self.n_apply += 1
                         r2 = g2.apply(forced)
                         if r2:   # cannot happen (the outcome is forced); kept exact anyway
-                            terms.append((p, (search.playout_value(g2, r2), 1.0 if r2 == 'win' else 0.0))); continue
+                            terms.append((p, (search.playout_value(g2, r2), float(search.goal_hit(g2, r2))))); continue
                         st = State(g2, depth)
                         terms.append((p, self.states.setdefault(st.key, st)))
             self.check()
@@ -436,7 +436,7 @@ class Solver:
         if leaf.boards is None: leaf.boards = self.boards(leaf.s)
         g = self.game(leaf.s, random.Random(self.seed * 100003 + len(leaf.vals)), leaf.perm_lost, leaf.cool_off_used, boards=leaf.boards)
         r = (g.apply(leaf.forced) if leaf.forced is not None else None) or g.play()
-        leaf.vals.append(search.playout_value(g, r)); leaf.wins += r == 'win'
+        leaf.vals.append(search.playout_value(g, r)); leaf.wins += search.goal_hit(g, r)
 
 
 def best_move(s, prog, cool_off_used=0, budget=BUDGET, seed=7, depth=DEPTH, a=None, policy_mode=False, changes=True):
@@ -458,9 +458,8 @@ def best_move(s, prog, cool_off_used=0, budget=BUDGET, seed=7, depth=DEPTH, a=No
     top = _mid(res[0][1:3])
     lead = next(r for r in sorted(res, key=lambda r: -r[0].score) if _mid(r[1:3]) >= top - 2 * EPS)
     rows = [(r[0], r[3], _mid(r[1:3]) / 2) for r in res]
-    notes = [x for x in a['notes'] if 'chance this finishes' not in x]
-    notes.insert(0, f"wins {lead[3]:.0%} (exact {depth} turns ahead, {lead[4]:.0%} of the paths settled)"
-                 + (' (counting only Kiss wins)' if s.get('goal') == 'kiss' else ''))
+    notes = [x for x in advisor.move_notes(a['ctx'], lead[0]) if 'chance this finishes' not in x]
+    notes.insert(0, search.rate_note(s, lead[3]) + f" (exact {depth} turns ahead, {lead[4]:.0%} of the paths settled)")
     expanded = sum(1 for st in sv.states.values() if st.key in sv.turns)
     stats = dict(method='endgame', depth=depth, exact_share=lead[4], interval=(lead[1], lead[2]), states=len(sv.states),
                  expanded=expanded, covered=sv.covered, leaves=len(sv.leaves), advise_secs=sv.advise_secs, playouts=sum(len(f.vals) for f in sv.leaves.values()),

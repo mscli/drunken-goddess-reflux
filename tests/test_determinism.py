@@ -8,10 +8,10 @@ import advisor, game, search
 from test_advisor import snap
 from test_search import PROG, needs_data
 
-# Baseline SHA-256 digests (300 playouts + 108 advise checks). Re-recorded on purpose when the rules changed:
-# Femme's pick is uniform (GA_Fam_SelectGlass), Heaven or Hell is a choice of face, a Pukey Kiss drops queued draws
-BASELINE_PLAYOUTS_SHA256 = 'd01e79311227c5b59258e3295bcb9feddadc840dbc8da13d6c1f9ff53d2d970e'
-BASELINE_ADVISE_SHA256 = '82bbc62d266d7d11ac80293913d4e8b56d2b5c531bc53d9909ca12a1dcea961b'
+# Re-recorded after fast/full parity checks for Cool Off, LP and trip risk.
+# 550 seeded playouts and 118 solver checks across both depths.
+BASELINE_PLAYOUTS_SHA256 = '1bb2eb5cc8d7cffabdb3d64d6f3137f043f21ca6fd1d112b9cb89b3a21815921'
+BASELINE_ADVISE_SHA256 = '52027abd70bf5d792328a9a072f7cd351d6cb89a8808793c5a10d0be3ec34058'
 
 
 def _playout_states():
@@ -32,6 +32,13 @@ def _playout_states():
     for s in states:
         s['hand_limit_total'] = 7
         s['ranks'] = {'1': 2, '2': 2, '3': 2, '4': 2, '5': 2, '6': 1, '7': 2, '8': 2, '9': 2}
+    states.extend([
+        dict(snap((2, 3), (20, 72), [1, 5, 5], [(3, 1, 2)]), goal='cool_off'),
+        dict(snap((2, 6), (20, 72), [1, 5, 5], [(3, 1, 2)] * 2), goal='cool_off', req_soul=-3),
+        dict(snap((1, 3), (20, 72), [1, 5, 5], [(3, 1, 2)]), goal='cool_off'),
+        dict(snap((4, 5), (10, 72), [11] * 3), lives=0),
+        dict(snap((4, 5), (10, 72), [11] * 3), lives=1),
+    ])
     return states
 
 
@@ -103,7 +110,7 @@ class Determinism(unittest.TestCase):
     def setUp(self):
         advisor.PLAYOUTS = False
 
-    def test_300_seeded_playouts_bit_for_bit(self):
+    def test_seeded_playouts_bit_for_bit(self):
         needs_data(self)
         states = _playout_states()
         boards_list = [search.boards_for(s, PROG) for s in states]
@@ -157,6 +164,7 @@ class Determinism(unittest.TestCase):
             for j in range(len(b1.outs)):
                 o1, o2 = advisor.outcome_line(b1, j), advisor.outcome_line(b2, j)
                 self.assertEqual(sorted(o1.cards), sorted(o2.cards))
+                self.assertEqual(o1.self_destruct, o2.self_destruct)
                 self.assertEqual(o1.gain, o2.gain)
                 self.assertEqual(o1.perm_lost, o2.perm_lost)
                 self.assertEqual(o1.livers, o2.livers)

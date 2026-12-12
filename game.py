@@ -148,6 +148,7 @@ class Game:
         hand = [{**(card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in s['hand']]   # old logs lack rank_req
         self.s = dict(s, player=dict(P), fam=dict(F), hand=[h for h in hand if 'rank_req' in h],
                       glasses=list(s.get('glasses') or []), fam_effects=list(s.get('fam_effects') or []))
+        self.s.setdefault('lives', self.prog.get('CurrentLP'))
         self.board_limits = (sim.allowed_alcohols(s), s.get('drink_draw') or {})
         if not s.get('hand_limit_total'):
             self.s['hand_limit_total'] = (self.prog.get('BaseHandLimit') or s.get('hand_limit') or 0) + sum(
@@ -304,7 +305,7 @@ class Game:
 
     # ---------- one turn ----------
     def turn(self):
-        """plays one turn; returns None to continue or the result ('win' / 'loss' / 'draw')"""
+        """Return None to continue, or win, loss, draw or self_destruct."""
         s = self.s
         if len([g for g in s['glasses'] if not g.get('selected_by')]) < 3:
             self.choose_board()
@@ -331,7 +332,9 @@ class Game:
         s['player'] = dict(s['player'], cur=pc, max=pm,
                            glasses_drunk=(s['player'].get('glasses_drunk') or 0) + line.drank)
         s['fam'] = dict(s['fam'], cur=fc)
-        if lost and pc - pm >= advisor.OVERKILL_MARGIN:
+        if line.self_destruct:
+            return 'self_destruct'
+        if lost and fc < ctx.F['max'] and s['lives'] != 0 and pc - pm >= advisor.OVERKILL_MARGIN:
             s['trip_death_chance'] = advisor.trip_death_chance(self.prog)
         if won or fc >= ctx.F['max']:
             mult = self.level_data().get('VictoryCoinMultiplier')

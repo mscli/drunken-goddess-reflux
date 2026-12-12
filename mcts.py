@@ -166,10 +166,10 @@ def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k
             if o[0] <= 0: continue
             f = _forced(l, o, i)
             # won or lost this turn: no playout needed. A draw (both bust) restarts the showdown, so it is played on
-            if o[4] or o[5] and (o[3] < s['fam']['max'] or not game.DRAW_RESTARTS):
+            if f.self_destruct or o[4] or o[5] and (o[3] < s['fam']['max'] or not game.DRAW_RESTARTS):
                 g = game.Game(base, prog, rng=random.Random(seed * 100003))
                 r = g.apply(f)
-                arm.term += o[0] * search.playout_value(g, r); arm.term_win += o[0] * (r == 'win')
+                arm.term += o[0] * search.playout_value(g, r); arm.term_win += o[0] * search.goal_hit(g, r)
                 continue
             key = (tuple(o[1:4]), f.fam_counts, _state(f))
             nd = nodes.get(key) or nodes.setdefault(key, Node(f, len(arms)))
@@ -234,7 +234,11 @@ def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k
             n, k_open = min(n_max, n * 2), k_open * 2
     # the noise rule: the playouts overrule the solver's ranking only beyond their noise. Among the lines within
     # z standard errors of the best, the solver's favourite stands; z rises with the number of lines compared
-    ready = sorted((x for x in arms if x.ready()), key=lambda x: -x.line.score) or arms[:1]
+    ready = sorted((x for x in arms if x.ready()), key=lambda x: -x.line.score)
+    # A zero-budget search can have a fully evaluated ending and no sampled alternatives.
+    if s.get('goal') != 'cool_off' and all(getattr(x.line, 'self_destruct', False) for x in ready):
+        ready = []
+    ready = ready or arms[:1]
     judged = [x.line for x in ready]
     ready = [x for x in ready if id(x) not in dropped] or ready
     lead = max(ready, key=Arm.mean)
@@ -242,8 +246,8 @@ def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k
     lead = next(x for x in ready if m - x.mean() <= z * se_diff(lead, x))
     res = sorted(((x.line, x.win_rate(), x.mean()) for x in arms), key=lambda r: -r[2])
     w = lead.win_rate()
-    notes = [x for x in a['notes'] if 'chance this finishes' not in x]
-    notes.insert(0, f"wins {w:.0%} of simulated showdowns" + (' (counting only Kiss wins)' if s.get('goal') == 'kiss' else ''))
+    notes = [x for x in advisor.move_notes(a['ctx'], lead.line) if 'chance this finishes' not in x]
+    notes.insert(0, search.rate_note(s, w))
     stats = dict(playouts=played, rounds=n, arms=len(arms), states=len(nodes), open=min(k_open, len(arms)),
                  left=len(arms) - len(dropped), secs=time.perf_counter() - t0, budget=limit, workers=runner.count,
                  se={id(x.line): math.sqrt(x.var()) for x in arms},   # standard error of each line's value

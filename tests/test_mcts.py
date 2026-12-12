@@ -32,7 +32,10 @@ class Search(unittest.TestCase):
     def test_takes_the_win_on_the_board(self):
         # Femme at 68/72 and a Double-Fist that hands her the 5: a sure win this turn
         import mcts
-        a, res = mcts.best_move(snap((5, 24), (68, 72), [5, 1, 1], [(2, 1, 2)]), PROG, budget=1.0)
+        s = snap((5, 24), (68, 72), [5, 1, 1], [(2, 1, 2)])
+        kiss, _ = mcts.best_move(s, PROG, budget=1.0)
+        self.assertIn('wins with Kiss in 0%', kiss['notes'][0])
+        a, res = mcts.best_move(dict(s, goal='win'), PROG, budget=1.0)
         self.assertEqual(a['best'].p_win, 1.0)
         self.assertIn('Double-Fist', a['best'].steps[-1])
         self.assertIn('wins 100% of simulated showdowns', a['notes'][0])

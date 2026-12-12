@@ -15,7 +15,7 @@ ENDINGS = {
     3: ('RIVEDER LE STELLE', TRUE + '?', None),
     4: ('COCYTUS', BAD, None),
     5: ('DARLING DIED', BAD, 'lose_overkill'),
-    6: ('SELF-POLLUTION', BAD, None),
+    6: ('SELF-POLLUTION', BAD, 'cool_off'),
     7: ("PANDORA'S BOX", BAD, None),
     8: ('BEHOLD, HELL IS WITHIN YOU', BAD, None),
     9: ('GODDESS REGAINED', TRUE, 'kiss'),
@@ -41,6 +41,13 @@ def _l3_door(p):
              'Win 3 showdowns on LEVEL 3 (returns Silver & Gold keys)')]
 
 
+def retreat_available(p):
+    # The win script handles the key return and final victory before its retreat branch.
+    if p['level'] == 3:
+        return p['wins'] != 2 or {'KEY_GOLD', 'KEY_SILVER'} <= p['keys']
+    return p['level'] == 4 and p['wins'] < 2
+
+
 def steps(eid, prog, cool_off_used=0):
     """[(done, text)] for one ending, from live progress"""
     p = _p(prog)
@@ -48,7 +55,7 @@ def steps(eid, prog, cool_off_used=0):
         return [(p['lives'] == 0, f"Lose showdowns until no lives are left (now {p['lives']})"),
                 (False, 'Then lose one more showdown')]
     if eid == 2:
-        return [(p['level'] >= 3, 'Reach LEVEL 3'),
+        return [(retreat_available(p), 'Play LEVEL 3 or 4. The key-return win and final LEVEL 4 win skip this route.'),
                 (p['fam_in_room'] or p['one_nights'] >= 3,
                  'Win a showdown by Overkill (her intoxication 10+ past her max; any card works)'),
                 (p['one_nights'] >= 2,
@@ -61,11 +68,13 @@ def steps(eid, prog, cool_off_used=0):
         return [(p['cursed'] >= 3, f"Hold Cursed Soul I, II and III (restroom mirror after a lost showdown, 10 coins each; have {p['cursed']})")] \
             + _l3_door(p) + [(False, "Talk to Femme at the stool: 'I want to open the door'")]
     if eid == 5:
-        return [(p['lives'] > 0, 'Keep at least one life'),
+        chance = '5%' if 5 in p['achieved'] else '50%'
+        return [(p['lives'] > 0, 'Start the losing turn with at least one LP'),
                 (False, 'Lose a showdown by Overkill (your intoxication 10+ past your max)'),
-                (False, 'Walk back through the restroom door (50% chance the first time, 5% after)')]
+                (False, f'Continue after the loss. The trip check has a {chance} chance if called.')]
     if eid == 6:
-        return [(False, 'Lower your showdown alcohol max to 0 or below with Cool Off (checked at glass select)')]
+        return [(False, 'Keep Cool Off. Lower your showdown max to 3 or less while staying below it.'),
+                (False, 'Play Cool Off when it brings max to 0. The run ends before drinking.')]
     if eid == 7:
         return [(False, 'View triptych panels in order (0 searches): 1. Room painting (morning after One Night 1/2)'),
                 (False, '2. Restroom painting (appears after Room painting)'),
@@ -88,7 +97,10 @@ def steps(eid, prog, cool_off_used=0):
     return []
 
 
-def goal(eid):
+def goal(eid, prog=None):
+    if prog and eid == 2 and 'CurrentGameLevel' in prog and not retreat_available(_p(prog)): return None
+    if prog and eid == 5 and prog.get('CurrentLP') == 0: return None
+    if prog and eid in (9, 10) and (_p(prog)['fragment'] or _p(prog)['level'] >= 4): return None
     return ENDINGS.get(eid, (None, None, None))[2]
 
 
@@ -131,22 +143,37 @@ def next_steps(prog):
     return out
 
 
-def warnings(prog, target=None, cool_off_used=0, snap=None):
-    """Traps that would end the run in an ending you did not pick."""
+def warnings(prog, target=None, adv=None):
+    """Warn about legal Cool Off plays and the actual recommended move's terminal branches."""
     p = _p(prog or {})
     out = []
-    # Exact TrickOveruse (END 6 SELF-POLLUTION): player showdown max <= 0 (via Cool Off), checked at glass select
-    pmax = ((snap or {}).get('player') or {}).get('max')
+    if target != 4 and p['cursed'] == 2: out.append('! a 3rd Cursed Soul turns the door choice into a bad end')
+    if target != 1 and p['challenge'] and (prog or {}).get('CurrentLP') == 0 and not adv:
+        out.append('! Losing resets the entire 99-showdown run.')
+    if not adv: return out
+    import advisor
+    ctx, best = adv['ctx'], adv['best']
     if target != 6:
-        if pmax is not None and pmax <= 3:
-            out.append(f'! showdown max is {pmax}: another Cool Off can drop max to 0 (ends the run)')
-        elif pmax is None and cool_off_used >= 2:
-            out.append('! careful with Cool Off: dropping your showdown max to 0 ends the run')
-    if target != 4 and p['cursed'] == 2:
-        out.append('! a 3rd Cursed Soul turns the escape-door choice into a bad end')
-    if target != 1 and (prog or {}).get('CurrentLP') == 0:
-        if p['challenge']:
-            out.append('! 0 lives left in Challenge 99: losing resets the entire 99-showdown run!')
-        else:
-            out.append('! no lives left: losing this showdown ends the run')
+        danger = [l for l in adv['all'] if getattr(l, 'self_destruct', False)]
+        if danger:
+            uses = min(l.cards.count(3) for l in danger)
+            what = {0: 'Max is already 0', 1: 'Cool Off takes max to 0', 2: 'Two Cool Offs take max to 0'}[uses]
+            out.append(f'! {what}. This ends the run before drinking.')
+    lives = ctx.s.get('lives', (prog or {}).get('CurrentLP'))
+    loss = trip = win = 0.0
+    for prob, pc, pm, fc, won, lost in best.outs:
+        if won: win += prob
+        if lost and fc < ctx.F['max']:
+            loss += prob
+            if pc - pm >= advisor.OVERKILL_MARGIN: trip += prob
+    if lives == 0 and target != 1 and loss:
+        consequence = 'reset the entire 99-showdown run' if p['challenge'] else 'end the run'
+        out.append(f'! No LP. This move has a {loss:.0%} chance to {consequence}.')
+    if lives and target != 5 and trip:
+        chance = advisor.trip_death_chance(prog)
+        out.append(f'! {trip:.0%} chance of an overkill loss. Trip risk if checked: {chance:.0%}.')
+    if target not in (9, 10) and p['level'] == 4 and p['wins'] == 2 and win:
+        out.append(f'! {win:.0%} chance of a final LEVEL 4 win. This starts the ending choice.')
+    if target != 11 and p['level'] == 5 and p['wins'] == 98 and win:
+        out.append(f'! {win:.0%} chance of the final challenge win.')
     return out
