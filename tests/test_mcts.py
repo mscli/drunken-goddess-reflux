@@ -53,5 +53,54 @@ class Search(unittest.TestCase):
         self.assertEqual(a['best'].steps, solver.steps)
 
 
+class AdaptiveBudget(unittest.TestCase):
+    def _arm(self, vals, wins=None):
+        import mcts
+        nd = mcts.Node(None, 1)
+        nd.vals = list(vals)
+        nd.wins = sum(1 for v in vals if v > 0.5) if wins is None else wins
+        arm = mcts.Arm(None)
+        arm.nodes = [(1.0, nd)]
+        return arm
+
+    def test_extends_when_close_and_showdown_on_the_line(self):
+        import mcts
+        # two close arms around 50% win rate with large paired SE: should extend to BUDGET_MAX (~4 s)
+        a = self._arm([1.0, 0.0] * 16)
+        b = self._arm([0.0, 1.0] * 15 + [0.0, 0.0])
+        self.assertEqual(mcts.time_budget(2.5, [a, b], [b], mcts.Z_CLOSE, mcts.Z_DROP, 2, 2), mcts.BUDGET_MAX)
+
+    def test_stops_early_when_clear_or_blowout(self):
+        import mcts
+        # clear leader well beyond z_drop * se -> BUDGET_EARLY
+        good = self._arm([1.0] * 32)
+        bad = self._arm([0.0] * 32)
+        self.assertEqual(mcts.time_budget(2.5, [good, bad], [bad], mcts.Z_CLOSE, mcts.Z_DROP, 2, 2), mcts.BUDGET_EARLY)
+        # no rivals left -> BUDGET_EARLY
+        self.assertEqual(mcts.time_budget(2.5, [good], [], mcts.Z_CLOSE, mcts.Z_DROP, 2, 2), mcts.BUDGET_EARLY)
+        # blowout where both arms win 100% -> BUDGET_EARLY once SE is small
+        good2 = self._arm([1.0] * 64)
+        self.assertEqual(mcts.time_budget(2.5, [self._arm([1.0] * 64), good2], [good2], mcts.Z_CLOSE, mcts.Z_DROP, 2, 2),
+                         mcts.BUDGET_EARLY)
+
+    def test_leaves_non_live_budgets_unchanged(self):
+        import mcts
+        a = self._arm([1.0, 0.0] * 16)
+        b = self._arm([0.0, 1.0] * 16)
+        self.assertEqual(mcts.time_budget(0.5, [a, b], [b], mcts.Z_CLOSE, mcts.Z_DROP, 2, 2), 0.5)
+        self.assertEqual(mcts.time_budget(60.0, [a, b], [b], mcts.Z_CLOSE, mcts.Z_DROP, 2, 2), 60.0)
+
+    def test_clear_decision_stops_well_under_default_budget(self):
+        needs_data(self)
+        advisor.PLAYOUTS = False
+        import mcts
+        s = snap((1, 30), (60, 78), [1, 5, 5], [(1, 1, 1)])
+        t0 = time.perf_counter()
+        a, _ = mcts.best_move(s, PROG, budget=2.5, workers=1)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 1.5)
+        self.assertLessEqual(a['search']['budget'], mcts.BUDGET_EARLY)
+
+
 if __name__ == '__main__':
     unittest.main()

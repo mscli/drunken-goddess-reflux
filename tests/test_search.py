@@ -66,5 +66,54 @@ class RouteGoals(unittest.TestCase):
         self.assertEqual(search.playout_value(g('lose_overkill', 31, 20, 30), 'loss'), 1.0)   # 11 past
 
 
+class DiscardSearch(unittest.TestCase):
+    def setUp(self):
+        needs_data(self)
+        advisor.PLAYOUTS = False
+
+    def test_same_seed_same_discard(self):
+        import search
+        from test_advisor import snap
+        s = snap((4, 12), (25, 78), [], [(1, 1, 1), (2, 1, 2), (3, 1, 2), (4, 1, 10),
+                                         (5, 1, 10), (7, 1, 4), (8, 1, 2), (9, 1, -4)])
+        d1, i1 = search.best_discard(s, PROG, limit=7, extra=1, n=16, seed=11, budget=60)
+        d2, i2 = search.best_discard(s, PROG, limit=7, extra=1, n=16, seed=11, budget=60)
+        self.assertEqual(d1, d2)
+        self.assertEqual(i1['override'], i2['override'])
+        self.assertEqual(i1['gain'], i2['gain'])
+
+    def test_overrides_bad_default_beyond_noise(self):
+        # Femme at 70/78 and a lethal Pukey Kiss in hand: forcing Kiss as the default drop should be overruled
+        import search
+        from test_advisor import snap
+        s = snap((8, 10), (70, 78), [], [(9, 1, -4), (4, 1, 10), (4, 1, 10), (1, 1, 1),
+                                         (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1)])
+        chosen, info = search.best_discard(s, PROG, limit=7, extra=1, default_drop=[9], n=64, seed=19, budget=60)
+        self.assertTrue(info['override'])
+        self.assertNotIn(9, chosen)
+        self.assertGreater(info['gain'], info['z'] * info['se'])
+
+    def test_noise_gate_keeps_default_when_indistinguishable(self):
+        # at max 40 every discard wins ~100%: the noise gate keeps the heuristic default
+        import search
+        from test_advisor import snap
+        s = snap((4, 40), (10, 78), [], [(1, 1, 1), (2, 1, 2), (3, 1, 2), (4, 1, 10),
+                                         (5, 1, 10), (7, 1, 4), (8, 1, 2), (9, 1, -4)])
+        chosen, info = search.best_discard(s, PROG, limit=7, extra=1, default_drop=[1], n=32, seed=19, budget=60)
+        self.assertFalse(info['override'])
+        self.assertEqual(chosen, [1])
+
+    def test_respects_budget(self):
+        import search, time
+        from test_advisor import snap
+        s = snap((5, 12), (20, 78), [], [(1, 1, 1), (2, 1, 2), (3, 1, 2), (4, 1, 10),
+                                         (5, 1, 10), (6, 1, 2), (7, 1, 4), (8, 1, 2), (9, 1, -4)])
+        t0 = time.time()
+        chosen, info = search.best_discard(s, PROG, limit=7, extra=2, n=256, seed=19, budget=0.4)
+        self.assertLess(time.time() - t0, 1.5)
+        self.assertEqual(len(chosen), 2)
+        self.assertGreater(info['playouts'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()
