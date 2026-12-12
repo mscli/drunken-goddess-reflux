@@ -61,6 +61,13 @@ def _load_knowledge():
 K = _load_knowledge()
 
 _CACHE_K = None
+PROGRESS = None   # set while a search runs (and in playout workers): the progress that search was given
+
+
+def live_progress():
+    """the player's progress: the one the running search was given, else the live read (state.LAST_PROGRESS)"""
+    return PROGRESS if PROGRESS is not None else getattr(sys.modules.get('state'), 'LAST_PROGRESS', None)
+
 _SPECIAL_CARD = {}
 _CARD_ENTRY = {}
 _COOLED_DELTA = {}
@@ -205,7 +212,7 @@ class Ctx:
         # souls that lower card requirements (e.g. -3), from the live progress read (state.LAST_PROGRESS)
         req_soul = s.get('req_soul')
         if req_soul is None:
-            pr = getattr(sys.modules.get('state'), 'LAST_PROGRESS', None)
+            pr = live_progress()
             if pr:
                 req_soul = (((pr.get('CachedPassiveTotals') or {}).get('RequiredAlcoholOffset') or 0)
                             + ((pr.get('ActiveRoundTotals') or {}).get('RequiredAlcoholOffset') or 0))
@@ -533,7 +540,7 @@ def leaf(ctx, pc, pm, fc, cards=()):
 
 def trip_death_chance(prog=None):
     _sync_cache()
-    pr = prog or getattr(sys.modules.get('state'), 'LAST_PROGRESS', None)
+    pr = prog or live_progress()
     eid, after, base = _TRIP_DEATH
     seen = bool(pr) and eid in (pr.get('AchievedEndingIDs') or ())
     return after if seen else base
@@ -1040,7 +1047,7 @@ def default_goal(s):
     (DA_GameLevel_03.AdvanceCondition), and the game grants it when Femme is defeated BY Pukey Kiss
     (DA_KeyItem_GoddessFragment.GrantOnFamDefeatedBy = Pukey Kiss): any win in a showdown where a Pukey Kiss
     took effect (KeyItemSpitOnWin checks the showdown's used-card list; a retry clears it)."""
-    pr = getattr(sys.modules.get('state'), 'LAST_PROGRESS', None)
+    pr = live_progress()
     owned_raw = pr.get('OwnedKeyItemIDs') if pr else None
     goal = s.get('goal')
     if goal == 'kiss' and owned_raw and 'KEY_GODDESS_FRAGMENT' in owned_raw:

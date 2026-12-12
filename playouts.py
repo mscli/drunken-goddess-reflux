@@ -129,8 +129,7 @@ def _batch(token, args, jobs, deadline):
                         _local.stamp = stamp
             except OSError:
                 pass
-            if 'state' in sys.modules:
-                sys.modules['state'].LAST_PROGRESS = args[1]
+            advisor.PROGRESS = args[1]   # soul offsets, goal and endings seen come from the live progress
         _local.decision = Decision(*args)
         _local.token = token
     result = []
@@ -150,14 +149,27 @@ _disabled = False
 
 
 def worker_count():
+    """the owner plays while the overlay thinks: by default use at most half the logical CPUs (DGR_WORKERS overrides)"""
     available = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
     try:
-        return max(1, min(61, available - 1, int(os.environ.get('DGR_WORKERS', available))))
+        return max(1, min(61, available - 1, int(os.environ.get('DGR_WORKERS', max(1, available // 2)))))
     except ValueError:
         return 1
 
 
+def _below_normal():
+    """workers run below normal priority, so the game always gets the CPU first"""
+    if os.name != 'nt': return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x4000)   # BELOW_NORMAL_PRIORITY_CLASS
+    except Exception:
+        pass
+
+
 def _warm():
+    _below_normal()
     return True
 
 

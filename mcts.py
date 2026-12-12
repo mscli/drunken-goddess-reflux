@@ -99,9 +99,18 @@ def se_diff(x, y):
     return math.sqrt(var / m)
 
 
-def best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0=6, z_drop=Z_DROP, z_close=Z_CLOSE,
-              eps=EPS, a=None, stratify=True, workers=None):
-    """same shape as search.best_move: (advise() result with 'best' set, [(line, win rate, value)])"""
+def best_move(s, prog, *args, **kw):
+    """same shape as search.best_move: (advise() result with 'best' set, [(line, win rate, value)]). Local playouts
+    and the workers both read the progress this search was given (soul offsets, goal, endings seen)"""
+    old, advisor.PROGRESS = advisor.PROGRESS, prog
+    try:
+        return _best_move(s, prog, *args, **kw)
+    finally:
+        advisor.PROGRESS = old
+
+
+def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k0=6, z_drop=Z_DROP, z_close=Z_CLOSE,
+               eps=EPS, a=None, stratify=True, workers=None):
     t0 = time.perf_counter()
     deadline = t0 + budget - min(0.06, budget * 0.1)
     s = dict(s, goal=advisor.default_goal(s))
