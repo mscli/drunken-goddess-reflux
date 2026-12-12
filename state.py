@@ -10,6 +10,54 @@ from reflect import Reflect
 
 LAST_PROGRESS = None
 
+# ---------- Heaven or Hell coin (exact, from the game's code and assets) ----------
+# GA_SkillEffect_SelectGlass_ChangeDrinkByCoinflip waits for your next input, then reads WB_CoinFlip.IsCurrentFront?:
+# front (Water, DA_Drink_0030) when the flipbook Counter is 0-5 or >= 15, else back (Hellspirytus, DA_Drink_0040).
+# Nothing random: the face is fixed by the moment you press (RandomBool only if the flipbook asset failed to load).
+# WB_PaperFlipbook: Counter = the frame on screen + 1; it steps every 1/FramesPerSecond (a latent Delay, so each step
+# lasts a whole number of game frames) and wraps from 18 back to 1. All coin flipbooks have 18 frames (FrameRun 1).
+# The card's rank sets the flipbook (RotateSpeedPercent 100/50/25/10 -> EBCS_CoinFlipAnimation Level100/50/25/Other,
+# DefaultGame.ini BCS_CoinFlipAssetSettings): PF_COINFLIP_A_1212_0/_1/_2/_3 at 60/40/24/12 fps (Default: 24).
+# Each face holds 9 of the 18 frames: 150 ms at rank 1, 225 ms at rank 2, 375 ms at rank 3, 750 ms at rank 4.
+COIN_FRAMES = 18
+COIN_FPS = {'Default': 24, 'Level100': 60, 'Level50': 40, 'Level25': 24, 'LevelOther': 12}
+COIN_RANK_FPS = (60, 40, 24, 12)   # by card rank 1-4
+COIN_LEAD = 0.25   # seconds from the PRESS NOW cue to the game reading your key: your reaction plus the overlay's lag
+
+
+def coin_front(counter):
+    """WB_CoinFlip.IsCurrentFront?: InRange(Counter, 0, 5) or Counter >= 15"""
+    return 0 <= counter <= 5 or counter >= 15
+
+
+def coin_face(counter):
+    return 'Water' if coin_front(counter) else 'Hellspirytus'
+
+
+def coin_fps(anim):
+    """nominal frame rate of the coin flipbook from WB_CoinFlip.CoinFlipAnimation (an enum name or its index)"""
+    if isinstance(anim, int): anim = ('Default', 'Level100', 'Level50', 'Level25', 'LevelOther')[anim] if 0 <= anim <= 4 else None
+    name = str(anim or '').split(':')[-1]
+    return COIN_FPS.get(name, COIN_FPS['Level100'])
+
+
+def coin_rate(changes):
+    """frames per second measured from [(time, Counter)] at each change; None until 6 changes over 0.15 s"""
+    if len(changes) < 6 or changes[-1][0] - changes[0][0] < 0.15: return None
+    steps = 0
+    for (_, a), (_, b) in zip(changes, changes[1:]):
+        steps += (b - a) % COIN_FRAMES or COIN_FRAMES
+    return steps / (changes[-1][0] - changes[0][0])
+
+
+def coin_press_now(counter, since, want, fps, lead=COIN_LEAD, margin=2.5):
+    """True when a press `lead` seconds from now lands within `margin` frames of the middle of the wanted face's
+    9 frames (frames 14..17,0..4 show Water, 5..13 Hellspirytus; frame = Counter - 1).
+    counter: Counter now, since: seconds since it changed, fps: flipbook steps per second"""
+    pos = (max(counter, 1) - 1) + (since + lead) * fps
+    centre = 0.5 if want == 'Water' else 9.5
+    return abs((pos - centre + COIN_FRAMES / 2) % COIN_FRAMES - COIN_FRAMES / 2) <= margin
+
 
 class Offsets:
     """Property offsets looked up by name through Unreal reflection."""
@@ -274,26 +322,34 @@ class State:
         return any(self.r.value_of(o, cls_name, 'bIsActive') for o in self.live_all(cls_name))
 
     def coin(self):
-        """Heaven or Hell coin, while it spins: which face would win if you pressed now.
-        Game logic (WB_CoinFlip.IsCurrentFront): front = flipbook frame 0-5 or 15+; front turns the glass into
-        Water, back into Hellspirytus (GA_SkillEffect_SelectGlass_ChangeDrinkByCoinflip)."""
+        """Heaven or Hell coin while it spins: {'front', 'frame', 'since', 'fps', 'face'} or None.
+        frame is WB_PaperFlipbook.Counter, since the seconds since it last changed, fps the measured frame rate
+        (the flipbook's nominal rate until enough frames were seen). See coin_front / coin_press_now."""
         if not self.ability_active('GA_SkillEffect_SelectGlass_ChangeDrinkByCoinflip_C'): return None
         cls = 'WB_CoinFlip_C'
         ws = self.live_all(cls)
         if not ws: return None
         w = ws[-1]
         V = lambda o, cn, k: self.r.value_of(o, cn, k)
-        if V(w, cls, 'bUseFallbackResult'): return {'front': bool(V(w, cls, 'bFallbackFront')), 'frame': None}
+        if V(w, cls, 'bUseFallbackResult'):   # the flipbook failed to load: the game rolled RandomBool already
+            front = bool(V(w, cls, 'bFallbackFront'))
+            return {'front': front, 'frame': None, 'since': 0.0, 'fps': None, 'face': 'Water' if front else 'Hellspirytus'}
         fo = self.p.u64(w + self.o(cls, 'WB_PaperFlipbook_C_0'))
         if not fo: return None
         n = self.p.i32(fo + self.o('WB_PaperFlipbook_C', 'Counter'))
-        # once you press, the flipbook stops on the result while the ability winds down: a frame that has not
-        # moved for 0.3 s means the coin was already pressed, so there is nothing left to time
         import time
-        last = getattr(self, '_coin_last', None)
-        if not last or last[0] != (w, n): self._coin_last = last = ((w, n), time.time())
-        if time.time() - last[1] > 0.3: return None
-        return {'front': 0 <= n <= 5 or n >= 15, 'frame': n}
+        now = time.time()
+        hist = self.__dict__.get('_coin_hist')
+        if not hist or hist[0] != w: hist = self._coin_hist = [w, []]
+        if not hist[1] or hist[1][-1][1] != n: hist[1].append((now, n))
+        changes = hist[1]
+        since = now - changes[-1][0]
+        # a coin that has not moved for 0.3 s is not spinning (the widget is being torn down)
+        if since > 0.3: return None
+        try: anim = V(w, cls, 'CoinFlipAnimation')
+        except Exception: anim = None
+        fps = coin_rate(changes) or coin_fps(anim)
+        return {'front': coin_front(n), 'frame': n, 'since': since, 'fps': fps, 'face': coin_face(n)}
 
     def reroll(self):
         """live drink-Change state: {'cost': next Change cost, 'count': Changes made this turn} or None"""

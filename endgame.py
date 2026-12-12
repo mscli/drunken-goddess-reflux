@@ -1,7 +1,7 @@
 """Exact endgame solver: near the end of a showdown the last turns are enumerated in full instead of sampled.
 
 Every candidate line of this turn (advisor._advise) is valued by expectimax over
-- its outcomes (Femme's pick, Bell, Double-Fist halving, the Heaven or Hell coin at COIN_HIT),
+- its outcomes (Femme's pick, Bell, Double-Fist halving, the Heaven or Hell face you press for),
 - the cards drawn after the glasses (the base draw weights, house specials, Breakthrough's bonus Check),
 - Femme's rule when her gauge fills (game.Game.rule_offers),
 - the next shelf set with its exact odds (planner.board_odds via search.boards_for), the Lock In / Change choice
@@ -267,11 +267,8 @@ class Solver:
             if cost and coins - cost < game.COIN_RESERVE: break
             coins -= cost; n_changes += 1
         if not self.changes: n_changes = 0
-        # the shuffle only matters once a glass can be revealed (one already open, or a Check you can play): then every
-        # distinct arrangement is valued, as the lines and the pick differ by where the glasses stand
-        ctx = advisor.Ctx(s)
-        shuffle_matters = ctx.opened or any(advisor.card_id(h) == 1 and ctx.level(h, ctx.P['cur'], ctx.P['max'])
-                                            for h in s['hand'] if h.get('rank_req'))
+        # where the glasses stand never matters: Femme picks uniformly among the untaken glasses (GA_Fam_SelectGlass)
+        shuffle_matters = False
         sets, children = [], []
         for p_set, b, members in self.set_groups(st):
             # the shuffles that give the same lines share one solver call; a member set still differs by which of its
@@ -307,9 +304,7 @@ class Solver:
         """seconds the turn tree of st should take: the sets x arrangements x (one solver call + the lines' probes)"""
         s = st.s
         n_sets = len(self.set_groups(st))
-        ctx = advisor.Ctx(s)
-        n_arr = 3 if ctx.opened or any(advisor.card_id(h) == 1 and ctx.level(h, ctx.P['cur'], ctx.P['max'])
-                                       for h in s['hand'] if h.get('rank_req')) else 1
+        n_arr = 1   # arrangements don't matter (uniform pick)
         if not self.n_advise:   # calibrate the solver's cost on one set of this position
             t1 = time.time()
             advisor._advise(dict(s, glasses=self.boards(s)[0][1], cool_off_used=st.cool_off_used), st.cool_off_used, depth=1)

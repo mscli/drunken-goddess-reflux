@@ -65,15 +65,18 @@ class FemmePick(unittest.TestCase):
         probs = [p for p, g in advisor.fam_pick(self.ctx(s, False), b, [b[0]])]
         self.assertEqual(probs, [0.5, 0.5])
 
-    def test_weak_centre_after_check(self):
-        s = snap((10, 24), (30, 72), [5, 1, 5]); b = self.board([5, 1, 5])
-        got = self.dist(advisor.fam_pick(self.ctx(s, True), b, [b[0]]))
-        self.assertAlmostEqual(got[1], 0.7)   # code: 50% straight away, then a coin flip (0.75); x0.8 + 20% random (logs)
+    def test_uniform_after_check_and_near_her_limit(self):
+        # GA_Fam_SelectGlass: Array_Random over the unselected glasses; a Check, a weak centre glass or her being
+        # near her limit change nothing (the old centre-glass rules are a data asset the graph never calls)
+        for fam in ((30, 72), (70, 72)):
+            s = snap((2, 24), fam, [5, 1, 5]); b = self.board([5, 1, 5], opened=True)
+            self.assertEqual(self.dist(advisor.fam_pick(advisor.Ctx(s), b, [b[0]])), {1: 0.5, 2: 0.5})
 
-    def test_centre_when_near_her_limit_after_check(self):
-        s = snap((10, 24), (70, 72), [5, 1, 5]); b = self.board([5, 1, 5])
-        got = self.dist(advisor.fam_pick(self.ctx(s, True), b, [b[0]]))
-        self.assertAlmostEqual(got[1], 0.9)   # code: certain (1.0); x0.8 + 20% random - 11 of 15 such picks came true
+    def test_uniform_over_every_glass_left(self):
+        s = snap((10, 24), (30, 72), [1, 5, 9]); b = self.board([1, 5, 9])
+        b[2]['drink_id'] = 160   # no favourite drink either
+        self.assertEqual(self.dist(advisor.fam_pick(advisor.Ctx(s), b, [])), {0: 1 / 3, 1: 1 / 3, 2: 1 / 3})
+        self.assertEqual(self.dist(advisor.fam_pick(advisor.Ctx(s), b, [b[0], b[2]])), {1: 1.0})
 
 
 class Goals(unittest.TestCase):
@@ -148,11 +151,16 @@ class Regressions(unittest.TestCase):
             if 3 in l.cards and 8 in l.cards:
                 self.assertLess(l.cards.index(8), l.cards.index(3), l.steps)
 
-    def test_coin_flip_never_shown_as_a_choice(self):
-        s = snap((2, 16), (66, 78), [5, 1, 5], [(3, 1, 2), (8, 1, 2)])
-        a = advisor.advise(s)
-        for l in [a['best']] + a['alts']:
-            self.assertFalse(any('-> Hellspirytus (coin flip)' in st or '-> Water (coin flip)' in st for st in l.steps), l.steps)
+    def test_coin_face_is_a_choice(self):
+        # the face is the one showing when you press (WB_CoinFlip.IsCurrentFront): each face is its own line
+        s = snap((2, 16), (66, 78), [5, 1, 5], [(8, 1, 2)])
+        a = advisor.advise(s, depth=1)
+        hoh = [l for l in a['all'] if 8 in l.cards]
+        self.assertTrue(any('-> Water (press on Water)' in l.steps[0] for l in hoh))
+        self.assertTrue(any('-> Hellspirytus (press on Hellspirytus)' in l.steps[0] for l in hoh))
+        for l in hoh:
+            self.assertFalse(l.est)
+            self.assertAlmostEqual(sum(o[0] for o in l.outs), 1.0)
 
     def test_prefers_the_house_special_that_gives_a_card(self):
         # two 1s: Belphemead (60) gives Bell of Confusion at the next draw, Hellmouth gives nothing special

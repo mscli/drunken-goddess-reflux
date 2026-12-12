@@ -3,7 +3,7 @@ played ~6 moves x 40 playouts each, so close moves were ranked by noise).
 
 - Every legal line of the turn is a candidate, not just the solver's top few; they join in the solver's order and
   the open set doubles each round, so slow positions (long showdowns, ~80 ms a playout) spend the time on its top lines.
-- A line is split into its exact outcomes (Femme's pick, Double-Fist halving, coin flips): a win, bust or draw this
+- A line is split into its exact outcomes (Femme's pick, Double-Fist halving, Bell of Confusion): a win, bust or draw this
   turn is scored exactly and only the outcomes where the showdown goes on are played forward (game.Game).
 - Lines that reach the same state (same intoxication, max, cards used and draws) share it: one set of playouts.
 - Playouts go out in rounds that double. After each round a line whose value is below the best by more than Z_DROP

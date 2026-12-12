@@ -320,20 +320,9 @@ def main():
             threading.Thread(target=work, daemon=True).start()
         adv, lines = state['adv'], state['lines']
         if not state['panel']: return
-        # Heaven or Hell: the coin face that would win if you pressed right now (read every tick)
-        try:
-            coin = st.coin()
-        except Exception:
-            coin = None
-        if coin:
-            want = state.get('coin_want')   # remembered from the advice given before the card was played
-            face = 'Water' if coin['front'] else 'Hellspirytus'
-            if want:
-                lines = [('> PRESS NOW' if face == want else '  wait') + f' - coin shows {face}, you want {want}'] + lines
-            else:
-                lines = [f'  coin shows {face}'] + lines
-            if state.get('coin_log') != (coin['frame'], want):
-                state['coin_log'] = (coin['frame'], want); log(f"coin frame {coin['frame']} front={coin['front']} want={want}")
+        # Heaven or Hell: when to press (coin_tick refreshes this line every 15 ms while the coin spins)
+        cl = coin_line()
+        if cl: lines = [cl] + lines
         if not snap['glasses'] and not lines: return
         st_ = checker.stats
         if st_['ok'] + st_['bad']:
@@ -352,10 +341,44 @@ def main():
         cv.create_rectangle(x0 - 12, y0 - 10, x0 + wrap + 14, y0 + sum(rows) * lh + 6,
                             fill='#120812', outline='#ff3b8d', width=2)
         y = y0
-        for l, r in zip(lines, rows):
+        for i, (l, r) in enumerate(zip(lines, rows)):
             col = '#00E5FF' if l.startswith('>') else ('#FF4040' if l.strip().startswith('!') else '#F0E6F0')
-            cv.create_text(x0, y, text=l, fill=col, anchor='nw', font=('Segoe UI Semibold', -fs), width=wrap)
+            cv.create_text(x0, y, text=l, fill=col, anchor='nw', font=('Segoe UI Semibold', -fs), width=wrap,
+                           tags=('coinline',) if cl and i == 0 else ())
             y += r * lh
+
+    def coin_line():
+        """the Heaven or Hell hint: PRESS NOW when a press after your reaction time (state_mod.COIN_LEAD) lands in the
+        middle of the wanted face's frames (state_mod.coin_press_now); None while no coin spins"""
+        try:
+            coin = st.coin()
+        except Exception:
+            coin = None
+        state['coin_up'] = bool(coin)
+        if not coin: return None
+        want = state.get('coin_want')   # remembered from the advice given before the card was played
+        face = coin['face']
+        if coin['frame'] is None:   # no flipbook: the game already rolled the face
+            return f'  coin: {face} (random, the coin animation failed to load)'
+        speed = f" ({state_mod.COIN_FRAMES / coin['fps']:.2f} s a turn)" if coin['fps'] else ''
+        press = bool(want) and state_mod.coin_press_now(coin['frame'], coin['since'], want, coin['fps'])
+        if state.get('coin_log') != (face, want, press):   # once per change, not every 15 ms poll
+            state['coin_log'] = (face, want, press)
+            log(f"coin frame {coin['frame']} front={coin['front']} want={want} press={press} fps={coin['fps']:.1f}")
+        if not want: return f'  coin shows {face}' + speed
+        if press: return f'> PRESS NOW - for {want}' + speed
+        return f'  wait - for {want}, coin shows {face}' + speed
+
+    def coin_tick():
+        # the rank-1 coin turns in 0.3 s (each face 150 ms), far too fast for the 100 ms panel refresh
+        try:
+            if state['on'] and state.get('coin_up'):
+                cl = coin_line()
+                if cl:
+                    cv.itemconfigure('coinline', text=cl, fill='#00E5FF' if cl.startswith('>') else '#F0E6F0')
+        except Exception:
+            log('coin tick error:' + chr(10) + traceback.format_exc())
+        root.after(15 if state.get('coin_up') else 100, coin_tick)
 
     def mtimes():
         d = os.path.dirname(os.path.abspath(__file__))
@@ -430,7 +453,7 @@ def main():
     root.report_callback_exception = lambda *a: log('callback error:\n' + ''.join(traceback.format_exception(*a)))
     import atexit; atexit.register(lambda: log('overlay exited'))
     state['flash'] = time.time() + 2.0   # brief "overlay ON" tag at startup
-    tick(); keys(); root.mainloop()
+    tick(); keys(); coin_tick(); root.mainloop()
 
 
 if __name__ == '__main__':
