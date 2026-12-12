@@ -397,6 +397,11 @@ def main():
     main.mutex = k32.CreateMutexW(None, False, 'DrunkenGoddessRefluxOverlay')
     if k32.GetLastError() == 183:   # ERROR_ALREADY_EXISTS
         log('another overlay is already running - exiting'); return
+    try:   # opt-in ($DGR_PAKS_IMPORT): Levels 1, 2 and 5 and the rule numbers from the package extraction
+        if knowledge.ensure_paks_import():
+            log('knowledge: added levels / rule data from the package extraction'); advisor.K = advisor._load_knowledge()
+    except Exception:
+        log('package import error:' + chr(10) + traceback.format_exc())
     import playouts
     playouts.warmup()   # start worker pool immediately off the UI thread before Tk or game attach
     logdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs'); os.makedirs(logdir, exist_ok=True)
@@ -451,7 +456,12 @@ def main():
                 bst = bst or state_mod.State()
                 bg['progress'] = bst.progress()
                 if time.time() - last_k > 60:
-                    last_k = time.time(); knowledge.build(bst.u); advisor.K = advisor._load_knowledge()
+                    last_k = time.time(); k, _ = knowledge.build(bst.u)
+                    try:
+                        if knowledge.ensure_paks_import(k): log('knowledge: added levels / rule data from the package extraction')
+                    except Exception:
+                        log('package import error:' + chr(10) + traceback.format_exc())
+                    advisor.K = advisor._load_knowledge()
             except RuntimeError:
                 _close_proc(bst); bst = None
             except Exception:

@@ -49,6 +49,20 @@ class ImportPaks(unittest.TestCase):
         self.assertNotIn(os.path.basename(self.src), text)
         self.assertEqual(set(self.load()['_meta']['paks_import']), {'updated', 'added', 'refreshed'})
 
+    def test_ensure_import_is_opt_in_and_only_when_levels_are_missing(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('DGR_PAKS_IMPORT', None)
+            self.assertIsNone(knowledge.ensure_paks_import(path=self.kpath))   # not opted in: nothing happens
+        with open(self.src, encoding='utf-8') as f: imp = json.load(f)
+        for i in (2, 5):
+            imp['game_levels'][f'DA_GameLevel_0{i}'] = {'_name': f'DA_GameLevel_0{i}', 'LevelIndex': i}
+        with open(self.src, 'w', encoding='utf-8') as f: json.dump(imp, f)
+        with patch.dict(os.environ, {'DGR_PAKS_IMPORT': self.src}):
+            self.assertEqual(knowledge.ensure_paks_import(path=self.kpath), (4, 0))   # L1, L2, L5 + rule data
+            self.assertIsNone(knowledge.ensure_paks_import(path=self.kpath))          # all there now
+        self.assertEqual({g['LevelIndex'] for g in self.load()['game_levels'].values()}, {1, 2, 3, 5})
+
 
 if __name__ == '__main__':
     unittest.main()
