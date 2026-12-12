@@ -30,8 +30,9 @@ class RuleOffers(unittest.TestCase):
         if not (knowledge.load().get('game_levels')): self.skipTest('needs knowledge.json from the game')
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from test_advisor import snap
-        # max 15: with a max of 24 the simulated player wins ~98% under any rule, so no swap is worth paying for
-        s = snap((4, 15), (30, 72), [1, 1, 1], [(2, 1, 2), (3, 1, 2), (4, 1, 10), (5, 1, 10)]); s['coins'] = 999
+        # max 12: with more room the simulated player wins ~90% under any rule (a draw restarts the showdown, it is
+        # not a near-loss), so swapping Demon's Decree no longer beats the playouts' noise at max 15
+        s = snap((6, 12), (20, 72), [1, 1, 1], [(2, 1, 2), (3, 1, 2), (4, 1, 10), (5, 1, 10)]); s['coins'] = 999
         s['offer'] = ('DA_FamSkillItem_0013', None)
         self.assertTrue(planner.rule_offer_advice(s, {'CurrentGameLevel': 3})['worth'])
         s['offer'] = ('DA_FamSkillItem_0019', None); s['coins'] = 250   # Trick Tax: not worth 200 of your last coins
@@ -113,7 +114,8 @@ class Shelf(unittest.TestCase):
         self.assertEqual(planner.shelf_advice(s, self.prog), ['> Lock In (15 / 15 / 3), then take the 3 -> wins (+192 coins)'])
 
     def test_change_when_every_glass_busts(self):
-        import planner
+        import planner, knowledge
+        if not knowledge.load().get('cards'): self.skipTest('needs knowledge.json from the game')
         s = self.snap((2, 13), (60, 78), [1, 1, 1])
         s['deck'] = [dict(drink_id=20, alc=15)] * 3
         self.assertIn('> Change (free)', planner.shelf_advice(s, self.prog))

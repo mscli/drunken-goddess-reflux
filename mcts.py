@@ -165,7 +165,8 @@ def _best_move(s, prog, cool_off_used=0, budget=2.5, seed=7, n_max=4096, n0=2, k
         for i, o in enumerate(l.outs):
             if o[0] <= 0: continue
             f = _forced(l, o, i)
-            if o[4] or o[5]:   # won or lost this turn: no playout needed
+            # won or lost this turn: no playout needed. A draw (both bust) restarts the showdown, so it is played on
+            if o[4] or o[5] and (o[3] < s['fam']['max'] or not game.DRAW_RESTARTS):
                 g = game.Game(base, prog, rng=random.Random(seed * 100003))
                 r = g.apply(f)
                 arm.term += o[0] * search.playout_value(g, r); arm.term_win += o[0] * (r == 'win')

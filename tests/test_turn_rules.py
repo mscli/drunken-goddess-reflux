@@ -120,6 +120,7 @@ class TurnRules(unittest.TestCase):
         s['fam']['cur'] = 71
         for glass in s['glasses']: glass['alc'] = 11
         g = game.Game(s)
+        g.draws_left = 0   # no restart left: scored as a draw
         with patch.object(g, 'level_data', return_value=dict(VictoryCoinMultiplier=2)):
             self.assertEqual(g.apply(move(s)), 'draw')
         self.assertEqual(g.s['coins'], 500 + 2 * (40 + 82) + 50)

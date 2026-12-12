@@ -11,7 +11,7 @@ from test_search import PROG, needs_data
 # Baseline SHA-256 digests (300 playouts + 108 advise checks). Re-recorded on purpose when the rules changed:
 # Femme's pick is uniform (GA_Fam_SelectGlass), Heaven or Hell is a choice of face, a Pukey Kiss drops queued draws
 BASELINE_PLAYOUTS_SHA256 = 'd01e79311227c5b59258e3295bcb9feddadc840dbc8da13d6c1f9ff53d2d970e'
-BASELINE_ADVISE_SHA256 = '7cd3a15b20bc591fac14e6441a8c88d4a2d9b42f5847627df66d087135cb1bd5'
+BASELINE_ADVISE_SHA256 = '82bbc62d266d7d11ac80293913d4e8b56d2b5c531bc53d9909ca12a1dcea961b'
 
 
 def _playout_states():
