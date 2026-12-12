@@ -1,8 +1,9 @@
 """Move choice by whole-showdown playouts: every candidate move for this turn is followed by many simulated
 showdowns (game.Game) played to the end, with the same random numbers for every move so the comparison is fair.
-A move's value is how often the showdown is won, minus the run-long cost of any max it gives up."""
+With live progress, terminal values estimate the chance of finishing the selected run."""
 import itertools, math, random, time
-import advisor, game, knowledge, planner
+import advisor, game, knowledge, planner, runmodel
+from runmodel import run_value, max_point_value
 
 LOSS, DRAW, WIN = 0.0, 0.35, 1.0
 MAX_POINT = 0.02     # one point of permanent max, in showdown-win units (est.)
@@ -38,6 +39,11 @@ def playout_value(g, res):
     """what a finished simulated showdown is worth for the picked ending route (routes.py goal): 'kiss' a win with
     a Pukey Kiss, 'overkill' a win 10+ past her max, 'lose' any loss, 'lose_overkill' a loss 10+ past your max"""
     goal, F = g.s.get('goal'), g.s['fam']
+    model = g.s.get('_forecast')
+    if model:
+        return model.value(res, g.s['coins'], g.perm_lost, g.kiss_win,
+                           F['cur'] - F['max'] >= advisor.OVERKILL_MARGIN,
+                           g.s.get('trip_death_chance', 0))
     if res == 'self_destruct': return 1.0 if goal == 'cool_off' else -1.0
     # A retry has zero baseline utility. A run-ending loss costs one win.
     if res == 'loss' and g.s.get('lives') == 0:
@@ -129,7 +135,7 @@ def flat_move(s, prog, cool_off_used=0, n=40, k=6, budget=2.5, seed=7):
     return a, res
 
 
-def _runs(s, prog, n, seed, setup=None, budget=2.0):
+def _runs(s, prog, n, seed, setup=None, budget=2.0, samples=None):
     """average playout value and win rate of whole showdowns from s (setup(g, rng) adjusts each game first)"""
     boards = boards_for(s, prog)
     hl = (prog or {}).get('BaseHandLimit') or s.get('hand_limit') or 0
@@ -141,26 +147,39 @@ def _runs(s, prog, n, seed, setup=None, budget=2.0):
         g = game.Game(dict(s, hand_limit_total=hl), prog, rng=rng, boards=boards)
         if setup: setup(g, rng)
         r = g.play()
-        tot += playout_value(g, r); w += r == 'win'; k += 1
+        value = playout_value(g, r)
+        if samples is not None: samples.append(value)
+        tot += value; w += r == 'win'; k += 1
         if time.time() - t0 > budget and k >= 8: break
     return tot / k, w / k
 
 
-def coin_worth(coins):
-    """showdown-win units per coin: coins buy Changes and rule swaps; with a big stack they matter little"""
+def coin_worth(coins, prog=None, target=None):
+    if runmodel.enabled(prog): return runmodel.coin_backend(coins, prog, target)
+    # Snapshot-only fallback for replays without a progression state.
     # near the 999 cap new coins are wasted, so spending is nearly free
     return 0.00005 if coins >= 900 else 0.0002 if coins >= 600 else 0.0005 if coins >= 300 else 0.001
 
 
-def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11, budget=1.5):
+def change_value(s, prog, cost, bonus_here=0, bonus_new=0, n=60, seed=11, budget=1.5, with_error=False):
     """(gain of a Change over Lock In in win units, win% lock in, win% change). The shelf set is played as it is,
     or replaced by a random new set (same seeds for both)."""
     here = dict(s, glasses=[dict(g, loc=g.get('loc') or (x, 0, 0)) for g, x in zip(s['glasses'], (-26, 0, 26))])
     here['coins'] = min(999, s.get('coins', 0) + bonus_here)
-    v_lock, w_lock = _runs(here, prog, n, seed, budget=budget)
+    lock, change = [], []
+    v_lock, w_lock = _runs(here, prog, n, seed, budget=budget, samples=lock)
     changed = dict(s, glasses=[], coins=s.get('coins', 0) - cost,
                    changes_used=((prog or {}).get('Reroll') or {}).get('count', 0) + 1)
-    v_new, w_new = _runs(changed, prog, n, seed, budget=budget)
+    v_new, w_new = _runs(changed, prog, n, seed, budget=budget, samples=change)
+    # The terminal coin balance already includes the paid Change and the sampled bonus.
+    if runmodel.enabled(prog):
+        diffs = [b-a for a,b in zip(lock, change)]
+        m = len(diffs)
+        gain = sum(diffs)/m if m else v_new - v_lock
+        if with_error:
+            se = math.sqrt(sum((x-gain)**2 for x in diffs)/(m*(m-1))) if m > 1 else 1
+            return gain, w_lock, w_new, se
+        return gain, w_lock, w_new
     cw = coin_worth(s.get('coins', 0))
     gain = (v_new - v_lock) - cost * cw + (bonus_new - bonus_here) * cw
     return gain, w_lock, w_new

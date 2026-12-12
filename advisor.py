@@ -9,6 +9,7 @@ Heaven or Hell is a choice of face, not a flip: the face is fixed by the moment 
 face is its own line and the overlay's PRESS NOW hint times the press."""
 import itertools, math, re, sys
 import knowledge
+import runmodel
 
 
 # ---------- names ----------
@@ -242,6 +243,14 @@ class Ctx:
         self.p_off = sum(b['value'] for b in pb if is_offset(b)) if pb else 0
         self.f_off = sum(b['value'] for b in fb if is_offset(b)) if fb else 0
         self.perm_lost = self.perm_cost = 0
+        self.run = s['_forecast'] if '_forecast' in s else runmodel.for_state(s, live_progress())
+        if self.run:
+            self.coins = s.get('coins', 0)
+            self.spent = s.get('_spent', 0)
+            win = self.run.value('win', self.coins, self.spent, self.kiss_used)
+            retry = self.run.value('loss', self.coins, self.spent)
+            self.low = min(win, retry)
+            self.scale = 600 / max(0.01, abs(win - retry))
         self.livers = ()
         self.hand_ids = ()
         self._leaf_cache = {}
@@ -471,7 +480,7 @@ def _loss_value(ctx, margin):
 
 
 def _cool_progress(ctx, pc, pm, won, cards):
-    v = 25 * ctx.perm_lost
+    v = 0 if ctx.run else 25 * ctx.perm_lost
     if not won and not ctx.cont and 3 in ctx.hand_ids and 3 not in cards:
         v += 60 * (pc >= ctx.need(2, pm, False))
     return v
@@ -480,6 +489,8 @@ def _cool_progress(ctx, pc, pm, won, cards):
 def value(ctx, outs, cards=(), gain=(), livers=None):
     ev = 0.0; pw = pl = 0.0
     g = ctx.goal
+    if ctx.self_destruct and ctx.run:
+        return (float(ctx.run.route == 6) - ctx.low) * ctx.scale - 400, 0., 0.
     if ctx.self_destruct: return (1000 if g == 'cool_off' else -1000), 0.0, 0.0
     if livers is None: livers = ctx.livers
     f_max = ctx.F['max']
@@ -489,7 +500,9 @@ def value(ctx, outs, cards=(), gain=(), livers=None):
     has9 = 9 in cards if cards else False
     has7 = 7 in cards if cards else False
     for prob, pc, pm, fc, won, lost in outs:
-        if won:
+        if ctx.run and (won or lost):
+            v = runmodel.outcome(ctx, pc, pm, fc, cards)
+        elif won:
             v = 200 + (fc - f_needed)   # overkill margin is a small bonus (coins)
             if g == 'overkill' and fc - f_max < OVERKILL_MARGIN: v = 90      # a plain win doesn't advance the route
             if g == 'kiss' and not (ctx.kiss_used or has9): v = 80             # a win, but no Goddess Fragment
@@ -498,13 +511,15 @@ def value(ctx, outs, cards=(), gain=(), livers=None):
             v = -60   # both bust in the same turn: the game calls it a draw (GA_MainGameState_BustBoth -> CS_Battle_Draw)
         elif lost:
             v = _loss_value(ctx, pc - pm)
-        elif cont: v = cont(pc, pm, fc, cards, gain, livers if not has9 else ())   # a Kiss drops queued Livers
+        elif cont: v = cont(pc, pm, fc, cards, gain, ctx.perm_lost, livers if not has9 else ())   # a Kiss drops queued Livers
         else:
             lk = (pc, pm, fc, has9, has7)
             v = leaf_cache.get(lk)
             if v is None:
                 v = leaf_cache[lk] = leaf(ctx, pc, pm, fc, cards)
-        if g == 'cool_off' and not lost: v += _cool_progress(ctx, pc, pm, won, cards)
+            if ctx.run and (ctx.perm_lost or ctx.trick_cost):
+                v -= runmodel.leaf_cost(ctx, len(cards))
+        if g == 'cool_off' and not lost and (not won or not ctx.run): v += _cool_progress(ctx, pc, pm, won, cards)
         ev += prob * v; pw += prob * won; pl += prob * lost
     return ev, pw, pl
 
@@ -576,7 +591,9 @@ def _resolve_ev(ctx, mine, fams, kiss, my_mult, has9, has7, cards_t, scale=1.0, 
                 pm -= blessing_mag
                 if pm < 0: pm = 0
         lost = pc >= pm
-        if not lost and fc >= f_max:
+        if ctx.run and (lost or fc >= f_max):
+            v = runmodel.outcome(ctx, pc, pm, fc, cards_t)
+        elif not lost and fc >= f_max:
             v = 200 + (fc - f_needed)
             if goal == 'overkill' and fc - f_max < OVERKILL_MARGIN: v = 90
             if goal == 'kiss' and not kiss_ok: v = 80
@@ -590,7 +607,9 @@ def _resolve_ev(ctx, mine, fams, kiss, my_mult, has9, has7, cards_t, scale=1.0, 
             v = leaf_cache.get(lk)
             if v is None:
                 v = leaf_cache[lk] = leaf(ctx, pc, pm, fc, cards_t)
-        if goal == 'cool_off' and not lost: v += _cool_progress(ctx, pc, pm, fc >= f_max, cards_t)
+            if ctx.run and (ctx.perm_lost or ctx.trick_cost):
+                v -= runmodel.leaf_cost(ctx, len(cards_t))
+        if goal == 'cool_off' and not lost and (fc < f_max or not ctx.run): v += _cool_progress(ctx, pc, pm, fc >= f_max, cards_t)
         ev += (prob * scale if use_scale else prob) * v
     return ev
 
@@ -617,7 +636,7 @@ def _calc_score(ev, cards, ctx):
             for c in cards:
                 if c in rest: rest.remove(c)
             keep += sum(CARD_KEEP.get(c, 0.5) for c in rest)
-    return ev - tk * keep - 0.02 * ctx.trick_cost * len(cards) - ctx.perm_cost
+    return ev - tk * keep - (0 if ctx.run else 0.02 * ctx.trick_cost * len(cards)) - ctx.perm_cost
 
 
 def glass_abv(value):
@@ -674,7 +693,9 @@ def plain_board_score(ctx, glasses):
                 for f_abv in (fa, fb):
                     fc = f_cur + f_abv
                     if fc <= 0: fc = 0
-                    if not lost and fc >= f_max:
+                    if ctx.run and (lost or fc >= f_max):
+                        v = runmodel.outcome(ctx, pc, p_max, fc, ())
+                    elif not lost and fc >= f_max:
                         v = 200 + (fc - f_needed)
                         if goal == 'overkill' and fc - f_max < OVERKILL_MARGIN: v = 90
                         if goal == 'kiss' and not ctx.kiss_used: v = 80
@@ -688,7 +709,8 @@ def plain_board_score(ctx, glasses):
                         v = leaf_cache.get(lk)
                         if v is None:
                             v = leaf_cache[lk] = leaf(ctx, pc, p_max, fc, ())
-                    if goal == 'cool_off' and not lost: v += _cool_progress(ctx, pc, p_max, fc >= f_max, ())
+                        if ctx.run and ctx.perm_lost: v -= runmodel.leaf_cost(ctx, 0)
+                    if goal == 'cool_off' and not lost and (fc < f_max or not ctx.run): v += _cool_progress(ctx, pc, p_max, fc >= f_max, ())
                     ev += 0.5 * v
                 if ev > best: best = ev
             res = best - ctx.perm_cost
@@ -950,7 +972,7 @@ def finishers(ctx, G, have, pre_steps, pre_cards, est=False, best_box=None):
 
     if best_box is not None:
         tk = TUNE['keep']
-        tc = ctx.trick_cost
+        tc = 0 if ctx.run else ctx.trick_cost
         perm_pen = ctx.perm_cost
         pre_t = tuple(pre_cards) if pre_cards else ()
         tc_pre = 0.02 * tc * len(pre_cards)
@@ -1417,8 +1439,8 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
     boards = next_boards(fresh.s, fresh)
     memo = {}
 
-    def cont(pc, pm, fc, used, gain=(), livers=()):
-        key = (pc, pm, fc, used, gain, livers)
+    def cont(pc, pm, fc, used, gain=(), lost_max=0, livers=()):
+        key = (pc, pm, fc, used, gain, livers, lost_max)
         if key in memo: return memo[key]
         left = list(hand)
         if 9 in used: left = []
@@ -1426,16 +1448,19 @@ def _continuation(s, ctx0, hand, coins, cool_off_used):
             for i, h in enumerate(left):
                 if h['id'] == c: del left[i]; break
         left += [e for e in (card_entry(c) for c in gain if c) if e]
-        tot = sum(p * _value_next(pc, pm, fc, used, left + extra, livers) for p, extra in base_draws(left, gain.count(0)))
+        tot = sum(p * _value_next(pc, pm, fc, used, left + extra, livers, lost_max) for p, extra in base_draws(left, gain.count(0)))
         tot *= 0.97   # a win now beats the same win next turn
         memo[key] = tot
         return tot
 
-    def _value_next(pc, pm, fc, used, left, livers):
+    def _value_next(pc, pm, fc, used, left, livers, lost_max):
         c2 = Ctx.__new__(Ctx); c2.__dict__.update(fresh.__dict__)
         c2.P = dict(ctx0.P, cur=pc, max=pm); c2.F = dict(ctx0.F, cur=fc)
         c2.kiss_used = ctx0.kiss_used or 9 in used
         c2.cont, c2.hand_ids = None, [h['id'] for h in left]
+        if c2.run:
+            c2.perm_lost = lost_max
+            c2.coins -= ctx0.trick_cost * len(used)
         c2.p_off -= sum(livers)
         have = playable(c2, left, pc, pm, coins - ctx0.trick_cost * len(used))
         tot = 0.0
@@ -1520,6 +1545,9 @@ def _cooled(ctx, levels):
     c.P = dict(ctx.P, cur=max(0, ctx.P['cur'] + d_cur), max=max(0, ctx.P['max'] + d_max))
     c.self_destruct = self_destruct_pending(c.s, c.P['max'])
     c.perm_lost = ctx.perm_lost - d_max
+    if ctx.run:
+        c.perm_cost = 0
+        return c
     c.perm_cost = 0 if ctx.goal == 'cool_off' else PERM_MAX_COST * c.perm_lost
     return c
 

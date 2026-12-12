@@ -180,9 +180,9 @@ class SoulsRulesAndSim(unittest.TestCase):
         miser = souls.offer_advice('SOULS_COMMON_MISER01', prog, None, k, n=20)
         silver = souls.offer_advice('SOULS_SPECIAL_SILVER01', prog, None, k, n=16)
         self.assertTrue(charity['take'])
-        self.assertGreater(charity['gain'], 0.2)
+        self.assertGreater(charity['gain'], 0)  # probability gain, not accumulated wins
         self.assertTrue(cursed1['take'])
-        self.assertGreater(cursed1['gain'], 0.2)
+        self.assertGreater(cursed1['gain'], 0)
         self.assertEqual(cursed1['cost'], 10)
         self.assertEqual(charity['cost'], 50)
         self.assertGreater(miser['gain'], 0.0)

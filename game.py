@@ -222,6 +222,8 @@ class Game:
         hand = [{**(card(advisor.card_id(h)) or {}), **h, 'id': advisor.card_id(h)} for h in s['hand']]   # old logs lack rank_req
         self.s = dict(s, player=dict(P), fam=dict(F), hand=[h for h in hand if 'rank_req' in h],
                       glasses=list(s.get('glasses') or []), fam_effects=list(s.get('fam_effects') or []))
+        import runmodel
+        self.s['_forecast'] = runmodel.for_state(s, self.prog)
         self.s.setdefault('lives', self.prog.get('CurrentLP'))
         self.board_limits = sim.drink_modifier(s)
         if not s.get('hand_limit_total'):
@@ -396,6 +398,7 @@ class Game:
         self.turns += 1
         ctx = advisor.Ctx(s)
         self.perm_lost += line.perm_lost
+        if self.s['_forecast']: s['_spent'] = self.perm_lost
         self.cool_off_used += line.cards.count(3)
         s['coins'] = s.get('coins', 0) - ctx.trick_cost * len(line.cards)
         gauge_mult = max(1, round(ctx.abv_mult))  # 4dd4a5e, 4df7316
